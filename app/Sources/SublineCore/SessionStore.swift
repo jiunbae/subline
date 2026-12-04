@@ -71,8 +71,16 @@ public struct SessionStore: Sendable {
                                         duration: s.track?.duration)
                 if !c.paused && !wasPlaying { s.startedAt = now }
             }
-        case let .cues(tab, seq, set):
-            return mutate(TabKey(conn: conn, tab: tab), seq: seq, now: now, videoId: set.videoId) { s in
+        case let .cues(tab, seq, incomingSet):
+            return mutate(TabKey(conn: conn, tab: tab), seq: seq, now: now, videoId: incomingSet.videoId) { s in
+                var set = incomingSet
+                if set.source == "yt-captions" {
+                    for index in set.cues.indices {
+                        let text = set.cues[index].text
+                        let flattened = Self.flattenCaption(text)
+                        if flattened != text { set.cues[index].text = flattened }
+                    }
+                }
                 if set.isSecondary {
                     // The page clearing its own sub track must not remove a line made on this Mac.
                     if set.cues.isEmpty, let cur = s.secondaryCueSet, cur.trackID?.hasPrefix("@") == true,
@@ -95,9 +103,15 @@ public struct SessionStore: Sendable {
             }
         case let .liveCaption(tab, seq, lc):
             return mutate(TabKey(conn: conn, tab: tab), seq: seq, now: now, videoId: lc.videoId) { s in
-                s.liveCaption = lc.text.isEmpty ? nil : lc.text
+                s.liveCaption = lc.text.isEmpty ? nil : Self.flattenCaption(lc.text)
             }
         }
+    }
+
+    /// Let the overlay wrap a caption to its available width.
+    private static func flattenCaption(_ text: String) -> String {
+        guard text.contains(where: \.isNewline) else { return text }
+        return text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).joined(separator: " ")
     }
 
     /// Applies `f` if `seq` is fresh and, for per-video messages, `videoId` matches the current track.
