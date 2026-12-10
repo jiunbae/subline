@@ -3,10 +3,12 @@ import Testing
 @testable import Subline
 import SublineCore
 
-/// A PlayerModel with nothing real behind it: preferences in a throwaway suite, a clock the test moves,
-/// delayed work collected instead of scheduled, and outgoing messages recorded.
-/// Tracks carry no title, artwork or duration, so no recents, artwork or lyrics work starts.
-/// Every test is synchronous on the main actor, so no queued main-queue work runs in the middle of one.
+/// A PlayerModel with its own preferences suite, a clock the test moves, delayed work collected instead
+/// of scheduled, and outgoing messages recorded. Tracks carry no title or artwork URLs and are on
+/// YouTube, so no recents are saved and no lyrics, artwork download or derived line starts (an artwork
+/// task with no URLs may start and do nothing). RecentStore still *reads* the standard defaults at init.
+/// Every test is synchronous on the main actor and uses one harness, so no main-queue work (timers,
+/// tasks) runs in the middle of a test and the static seams are never shared.
 @MainActor
 final class Harness {
     let suite = "subline-tests-\(UUID().uuidString)"
@@ -19,6 +21,7 @@ final class Harness {
 
     init(prefs: [String: Any] = [:]) {
         defaults = UserDefaults(suiteName: suite)!
+        defaults.set(false, forKey: "debugDump") // would write to the real support folder
         for (k, v) in prefs { defaults.set(v, forKey: k) }
         PlayerModel.defaults = defaults
         PlayerModel.clock = { [unowned self] in self.now }
@@ -76,6 +79,11 @@ final class Harness {
         receive(#"{"v":1,"type":"cues","tabId":1,"videoId":"\#(vid)","source":"yt-captions","lang":"\#(lang)","kind":"\#(kind)","synced":true,"trackId":"\#(id)"\#(slotField),"cues":[{"s":0,"e":10,"text":"line \#(id)"}]}"#)
     }
 
+    /// What the page sends when its second line is turned off.
+    func emptySecondary(_ vid: String = "v1") {
+        receive(#"{"v":1,"type":"cues","tabId":1,"videoId":"\#(vid)","source":"yt-captions","kind":"manual","synced":true,"slot":2,"cues":[]}"#)
+    }
+
     /// Caption selections sent so far as "slot:id" ("2:" = second line off).
     var picks: [String] {
         sent.compactMap { if case let .selectCaptions(_, id, slot) = $0 { return "\(slot):\(id)" } else { return nil } }
@@ -102,7 +110,9 @@ struct MainCaptionRequests {
     @Test func retriesOnceAfterTenSecondsThenStops() {
         let h = Harness(prefs: ["captionTrack": "en"]); defer { h.tearDown() }
         h.play(["en"])
-        h.advance(10); h.clock()
+        h.advance(9.9); h.clock()
+        #expect(h.picks == ["1:en"])
+        h.advance(0.1); h.clock()
         #expect(h.picks == ["1:en", "1:en"])
         h.advance(30); h.clock()
         #expect(h.picks == ["1:en", "1:en"]) // two tries per video
@@ -127,25 +137,30 @@ struct MainCaptionRequests {
         #expect(!h.model.captionsLoading)
     }
 
-    @Test func notWhilePausedDuringAdsOrOffYouTube() {
-        let paused = Harness(prefs: ["captionTrack": "en"]); defer { paused.tearDown() }
-        paused.track(); paused.clock(paused: true); paused.tracks(["en"])
-        #expect(paused.picks.isEmpty)
-        paused.clock(paused: false)
-        #expect(paused.picks == ["1:en"])
+    @Test func notWhilePausedThenOnPlay() {
+        let h = Harness(prefs: ["captionTrack": "en"]); defer { h.tearDown() }
+        h.track(); h.clock(paused: true); h.tracks(["en"])
+        #expect(h.picks.isEmpty)
+        h.clock(paused: false)
+        #expect(h.picks == ["1:en"])
+    }
 
-        let ad = Harness(prefs: ["captionTrack": "en"]); defer { ad.tearDown() }
-        ad.track(ad: true); ad.clock(); ad.tracks(["en"])
-        #expect(ad.picks.isEmpty)
+    @Test func notDuringAnAd() {
+        let h = Harness(prefs: ["captionTrack": "en"]); defer { h.tearDown() }
+        h.track(ad: true); h.clock(); h.tracks(["en"])
+        #expect(h.picks.isEmpty)
+    }
 
-        let music = Harness(prefs: ["captionTrack": "en"]); defer { music.tearDown() }
-        music.track(site: "ytm"); music.clock(); music.tracks(["en"])
-        #expect(music.picks.isEmpty)
+    @Test func notOffYouTube() {
+        let h = Harness(prefs: ["captionTrack": "en"]); defer { h.tearDown() }
+        h.track(site: "ytm"); h.clock(); h.tracks(["en"])
+        #expect(h.picks.isEmpty)
     }
 
     @Test func prefersManualTrackInTheRememberedLanguage() {
-        let h = Harness(prefs: ["captionTrack": "en"]); defer { h.tearDown() }
-        h.play(["en:asr", "en"])
+        // No exact match for "en-GB": same base language, manual before auto-generated, whatever the order.
+        let h = Harness(prefs: ["captionTrack": "en-GB"]); defer { h.tearDown() }
+        h.play(["en:asr", "ja", "en"])
         #expect(h.picks == ["1:en"])
     }
 
@@ -166,7 +181,9 @@ struct MainCaptionRequests {
         #expect(h.connects == 0)
         h.advance(0.1)
         #expect(h.connects == 1)
-        h.advance(6)
+        h.advance(5.9)
+        #expect(h.connects == 1)
+        h.advance(0.1)
         #expect(h.connects == 2)
         h.advance(60); h.clock()
         #expect(h.connects == 2)
@@ -200,7 +217,10 @@ struct SecondLineRequests {
     @Test func retriesOnceWhenNothingArrives() {
         let h = Harness(prefs: ["captionTrack": "en", "captionTrack2": "ja"]); defer { h.tearDown() }
         h.play(["en", "ja"]); h.cues("en")
-        h.advance(10); h.clock()
+        h.advance(9.9); h.clock()
+        #expect(h.picks == ["1:en", "2:ja"])
+        h.advance(0.1); h.clock()
+        #expect(h.picks == ["1:en", "2:ja", "2:ja"])
         h.advance(30); h.clock()
         #expect(h.picks == ["1:en", "2:ja", "2:ja"])
     }
@@ -212,8 +232,11 @@ struct SecondLineRequests {
         #expect(h.picks.last == "2:")
         #expect(h.defaults.string(forKey: "captionTrack2") == nil)
         #expect(h.model.secondaryTrackID == nil)
+        h.emptySecondary() // the page confirms: its second line is gone
         h.advance(30); h.clock()
         #expect(h.picks == ["1:en", "2:ja", "2:"])
+        #expect(h.model.secondaryTrackID == nil)
+        #expect(h.model.secondaryCues.isEmpty)
     }
 
     @Test func mainPickOfTheSecondTrackTurnsTheSecondLineOffFirst() {
