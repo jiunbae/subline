@@ -150,31 +150,31 @@ final class PlayerModel {
     private(set) var connectionCount = 0
     var hovering = false
     var clickThrough = false
-    var layout: OverlayLayout = OverlayLayout(rawValue: UserDefaults.standard.string(forKey: "layout") ?? "") ?? .coverLine {
-        didSet { UserDefaults.standard.set(layout.rawValue, forKey: "layout") }
+    var layout: OverlayLayout = OverlayLayout(rawValue: PlayerModel.defaults.string(forKey: "layout") ?? "") ?? .coverLine {
+        didSet { PlayerModel.defaults.set(layout.rawValue, forKey: "layout") }
     }
-    var style: OverlayStyle = OverlayStyle(rawValue: UserDefaults.standard.string(forKey: "style") ?? "") ?? .glass {
-        didSet { UserDefaults.standard.set(style.rawValue, forKey: "style") }
+    var style: OverlayStyle = OverlayStyle(rawValue: PlayerModel.defaults.string(forKey: "style") ?? "") ?? .glass {
+        didSet { PlayerModel.defaults.set(style.rawValue, forKey: "style") }
     }
-    var clearContrast: ClearContrast = ClearContrast(rawValue: UserDefaults.standard.string(forKey: "clearContrast") ?? "") ?? .shadow {
-        didSet { UserDefaults.standard.set(clearContrast.rawValue, forKey: "clearContrast") }
+    var clearContrast: ClearContrast = ClearContrast(rawValue: PlayerModel.defaults.string(forKey: "clearContrast") ?? "") ?? .shadow {
+        didSet { PlayerModel.defaults.set(clearContrast.rawValue, forKey: "clearContrast") }
     }
-    var opacity: Double = UserDefaults.standard.object(forKey: "opacity") as? Double ?? 1.0 {
-        didSet { UserDefaults.standard.set(opacity, forKey: "opacity") }
+    var opacity: Double = PlayerModel.defaults.object(forKey: "opacity") as? Double ?? 1.0 {
+        didSet { PlayerModel.defaults.set(opacity, forKey: "opacity") }
     }
     /// When a YouTube video has no captions yet, briefly toggle CC so the player fetches them.
-    var autoCaptions: Bool = UserDefaults.standard.object(forKey: "autoCaptions") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(autoCaptions, forKey: "autoCaptions"); refresh() }
+    var autoCaptions: Bool = PlayerModel.defaults.object(forKey: "autoCaptions") as? Bool ?? true {
+        didSet { PlayerModel.defaults.set(autoCaptions, forKey: "autoCaptions"); refresh() }
     }
     /// Caption delay in seconds: positive shows text later, negative earlier. Remembered per song/video.
     var captionOffset: Double = 0 {
         didSet {
             reschedule()
             guard let k = offsetKey, !loadingOffset else { return }
-            var all = UserDefaults.standard.dictionary(forKey: "syncOffsets") as? [String: Double] ?? [:]
+            var all = PlayerModel.defaults.dictionary(forKey: "syncOffsets") as? [String: Double] ?? [:]
             all[k] = abs(captionOffset) < 0.001 ? nil : captionOffset
             if all.count > 500 { for key in all.keys.filter({ $0 != k }).prefix(all.count - 400) { all[key] = nil } }
-            UserDefaults.standard.set(all, forKey: "syncOffsets")
+            PlayerModel.defaults.set(all, forKey: "syncOffsets")
         }
     }
     @ObservationIgnored private var offsetKey: String?
@@ -260,8 +260,8 @@ final class PlayerModel {
     @ObservationIgnored private var derivedTask: Task<Void, Never>?
 
     /// Remembered caption choice (track id like "ko" or "en:asr"); applied to later videos by language.
-    var preferredCaptionID: String? = UserDefaults.standard.string(forKey: "captionTrack") {
-        didSet { UserDefaults.standard.set(preferredCaptionID, forKey: "captionTrack") }
+    var preferredCaptionID: String? = PlayerModel.defaults.string(forKey: "captionTrack") {
+        didSet { PlayerModel.defaults.set(preferredCaptionID, forKey: "captionTrack") }
     }
     private(set) var preferredCaptionLanguages = UserDefaults.standard.stringArray(forKey: "preferredCaptionLanguages") ?? []
     @ObservationIgnored private var manualCaptionID: String?
@@ -277,12 +277,12 @@ final class PlayerModel {
         refresh()
     }
     /// Remembered secondary track (nil = off).
-    var preferredSecondaryID: String? = UserDefaults.standard.string(forKey: "captionTrack2") {
-        didSet { UserDefaults.standard.set(preferredSecondaryID, forKey: "captionTrack2") }
+    var preferredSecondaryID: String? = PlayerModel.defaults.string(forKey: "captionTrack2") {
+        didSet { PlayerModel.defaults.set(preferredSecondaryID, forKey: "captionTrack2") }
     }
 
-    var showNextLine: Bool = UserDefaults.standard.object(forKey: "showNextLine") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(showNextLine, forKey: "showNextLine") }
+    var showNextLine: Bool = PlayerModel.defaults.object(forKey: "showNextLine") as? Bool ?? true {
+        didSet { PlayerModel.defaults.set(showNextLine, forKey: "showNextLine") }
     }
 
     /// The following synced line, shown dimmed under the current one.
@@ -317,7 +317,17 @@ final class PlayerModel {
     var tabs: [TabState] { store.tabs.values.sorted { $0.key.tab < $1.key.tab } }
     var pinned: TabKey? { store.pinned }
 
-    private static var now: Double { ProcessInfo.processInfo.systemUptime }
+    // Test seams (tests replace them before creating a model; the app never does).
+    /// Preferences store.
+    static var defaults: UserDefaults = .standard
+    /// Monotonic seconds used for request pacing and clock interpolation.
+    static var clock: () -> Double = { ProcessInfo.processInfo.systemUptime }
+    /// Runs `work` on the main queue after `seconds` (loading timeout, auto-caption attempts).
+    static var after: (_ seconds: Double, _ work: DispatchWorkItem) -> Void = { seconds, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    private static var now: Double { clock() }
 
     /// Interpolated media time (for progress UI only).
     func position() -> Double { store.active?.clock?.position(at: Self.now) ?? 0 }
@@ -445,7 +455,7 @@ final class PlayerModel {
         guard on else { return }
         let w = DispatchWorkItem { [weak self] in self?.assign(\.captionsLoading, false) }
         loadingTimeout = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 9, execute: w)
+        Self.after(9, w)
     }
 
     func setVisible(_ visible: Bool) {
@@ -511,7 +521,7 @@ final class PlayerModel {
             manualCaptionID = nil
             secondaryDisabledForVideo = false
             offsetKey = t.site + ":" + t.videoId
-            let saved = (UserDefaults.standard.dictionary(forKey: "syncOffsets") as? [String: Double])?[offsetKey!] ?? 0
+            let saved = (PlayerModel.defaults.dictionary(forKey: "syncOffsets") as? [String: Double])?[offsetKey!] ?? 0
             loadingOffset = true
             if captionOffset != saved { captionOffset = saved }
             loadingOffset = false
@@ -806,7 +816,7 @@ final class PlayerModel {
             if let a = self.store.active, let t = a.track { self.scheduleAutoCaptions(a, t) }
         }
         autoCaptionWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (tries == 0 ? 2 : 6), execute: work)
+        Self.after(tries == 0 ? 2 : 6, work)
     }
 
     // MARK: Lyrics (LRCLIB, looked up by the app for YouTube Music, Spotify and Apple Music)
@@ -929,7 +939,7 @@ final class PlayerModel {
 
     // MARK: Debug (defaults write dev.jiun.subline debugDump -bool true)
 
-    @ObservationIgnored private static let debugDump = UserDefaults.standard.bool(forKey: "debugDump")
+    @ObservationIgnored private static let debugDump = PlayerModel.defaults.bool(forKey: "debugDump")
     @ObservationIgnored private var lastDumpAt: Double = 0
 
     private func dumpState() {
