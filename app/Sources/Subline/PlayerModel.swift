@@ -208,7 +208,12 @@ final class PlayerModel {
     @ObservationIgnored var requestLayout: ((OverlayLayout) -> Void)?
     /// Caption track requested per video. A request that produced nothing may be retried (reloads,
     /// returning to a video, a player that wasn't ready).
-    private struct CaptionRequest { var id: String; var at: Double; var tries: Int }
+    private struct CaptionRequest {
+        var id: String
+        var at: Double
+        var tries: Int
+        var automaticSecondary = false
+    }
     @ObservationIgnored private var captionSelectSent: [String: CaptionRequest] = [:] // videoId → request
     private func recentRequest(_ vid: String) -> CaptionRequest? {
         guard let r = captionSelectSent[vid] else { return nil }
@@ -257,6 +262,19 @@ final class PlayerModel {
     /// Remembered caption choice (track id like "ko" or "en:asr"); applied to later videos by language.
     var preferredCaptionID: String? = UserDefaults.standard.string(forKey: "captionTrack") {
         didSet { UserDefaults.standard.set(preferredCaptionID, forKey: "captionTrack") }
+    }
+    private(set) var preferredCaptionLanguages = UserDefaults.standard.stringArray(forKey: "preferredCaptionLanguages") ?? []
+    @ObservationIgnored private var manualCaptionID: String?
+    @ObservationIgnored private var secondaryDisabledForVideo = false
+
+    func setPreferredCaptionLanguages(_ languages: [String]) {
+        guard languages != preferredCaptionLanguages else { return }
+        preferredCaptionLanguages = languages
+        UserDefaults.standard.set(languages, forKey: "preferredCaptionLanguages")
+        manualCaptionID = nil
+        secondaryDisabledForVideo = false
+        if let currentVideo { captionSelectSent[currentVideo] = nil }
+        refresh()
     }
     /// Remembered secondary track (nil = off).
     var preferredSecondaryID: String? = UserDefaults.standard.string(forKey: "captionTrack2") {
@@ -355,13 +373,16 @@ final class PlayerModel {
 
     /// Shows `id` in the overlay (the player's own caption setting is restored afterwards).
     /// Secondary track: shown under the main text. nil turns it off.
-    func selectSecondary(_ id: String?, remember: Bool = true) {
+    func selectSecondary(_ id: String?, remember: Bool = true, automatic: Bool = false) {
         guard let k = store.activeKey, let vid = store.active?.track?.videoId else { return }
         if let id, id == captionTrackID { return } // the main track can't also be the sub
         derivedTask?.cancel(); derivedSig = nil
+        if remember {
+            preferredSecondaryID = id
+            secondaryDisabledForVideo = id == nil
+        }
         if DerivedLines.isDerived(id) || (id == nil && DerivedLines.isDerived(secondaryTrackID)) {
             // Made on this Mac: stop any YouTube sub track, then (re)build from the main text.
-            if remember { preferredSecondaryID = id }
             if k.conn != NativePlayers.conn, secondaryTrackID != nil, !DerivedLines.isDerived(secondaryTrackID) {
                 send?(.selectCaptions(tab: k.tab, trackID: "", slot: 2), k.conn)
             }
@@ -370,9 +391,9 @@ final class PlayerModel {
             refresh()
             return
         }
-        if remember { preferredSecondaryID = id }
         let tries = (secondarySent[vid].map { $0.id == (id ?? "") ? $0.tries + 1 : 1 } ?? 1)
-        secondarySent[vid] = CaptionRequest(id: id ?? "", at: Self.now, tries: remember ? 1 : tries)
+        secondarySent[vid] = CaptionRequest(id: id ?? "", at: Self.now, tries: remember ? 1 : tries,
+                                            automaticSecondary: automatic)
         send?(.selectCaptions(tab: k.tab, trackID: id ?? "", slot: 2), k.conn)
         if id == nil {
             assign(\.secondaryCues, []); assign(\.secondaryActiveIndex, nil); assign(\.secondaryTrackID, nil)
@@ -387,7 +408,10 @@ final class PlayerModel {
 
     func selectCaptions(_ id: String, remember: Bool = true) {
         guard let k = store.activeKey, let vid = store.active?.track?.videoId else { return }
-        if remember { preferredCaptionID = id }
+        if remember {
+            if preferredCaptionLanguages.isEmpty { preferredCaptionID = id }
+            else { manualCaptionID = id }
+        }
         // Main and sub can't be the same track (incl. the same auto-translation).
         if secondaryTrackID == id || (remember && preferredSecondaryID == id) { selectSecondary(nil, remember: remember) }
         let tries = remember ? 1 : (captionSelectSent[vid].map { $0.id == id ? $0.tries + 1 : 1 } ?? 1)
@@ -398,7 +422,12 @@ final class PlayerModel {
 
     /// Best track for the remembered choice: exact id, else same language (manual before auto-generated).
     func preferredTrack(in tracks: [CaptionTrack]) -> CaptionTrack? {
-        CaptionTrack.best(for: preferredCaptionID, in: tracks + (store.active?.translations ?? []))
+        let available = tracks + (store.active?.translations ?? [])
+        if preferredCaptionLanguages.isEmpty {
+            return CaptionTrack.best(for: preferredCaptionID, in: available)
+        }
+        if let manualCaptionID, let track = available.first(where: { $0.id == manualCaptionID }) { return track }
+        return CaptionTrack.preferredPair(for: preferredCaptionLanguages, in: tracks).main
     }
 
     /// Display name for a track id (native or "x-<lang>" translation).
@@ -470,6 +499,8 @@ final class PlayerModel {
             lyricsTask?.cancel(); lyricsTask = nil; lyricsFor = nil
             derivedTask?.cancel(); derivedTask = nil; derivedSig = nil; derivedFor = []
             currentVideo = nil
+            manualCaptionID = nil
+            secondaryDisabledForVideo = false
             timer?.cancel()
             onPresence?(false, false, nil)
             if Self.debugDump { dumpState() }
@@ -477,6 +508,8 @@ final class PlayerModel {
         }
         if currentVideo != t.videoId {
             currentVideo = t.videoId
+            manualCaptionID = nil
+            secondaryDisabledForVideo = false
             offsetKey = t.site + ":" + t.videoId
             let saved = (UserDefaults.standard.dictionary(forKey: "syncOffsets") as? [String: Double])?[offsetKey!] ?? 0
             loadingOffset = true
@@ -597,15 +630,27 @@ final class PlayerModel {
 
     /// Applies the remembered secondary track once per video, after the main text is in.
     private func applySecondaryPreference(_ s: TabState, _ t: TrackInfo) {
-        if DerivedLines.isDerived(preferredSecondaryID) { return }
-        // Retry a request that produced nothing after 10 s, at most twice per video.
-        if let r = secondarySent[t.videoId], r.id.isEmpty || r.id == secondaryTrackID || Self.now - r.at < 10 || r.tries >= 2 { return }
         guard t.site == "yt", !(t.isAd ?? false), s.isPlaying,
-              captionTrackID != nil, !captionsLoading,
-              let target = CaptionTrack.best(for: preferredSecondaryID, in: s.captionTracks + s.translations),
-              target.id != captionTrackID else { return }
+              let captionTrackID, !captionsLoading, !DerivedLines.isDerived(preferredSecondaryID) else { return }
+        let request = secondarySent[t.videoId]
+        let automatic = preferredSecondaryID == nil && !preferredCaptionLanguages.isEmpty && !secondaryDisabledForVideo
+        let target: CaptionTrack?
+        if automatic {
+            let pair = CaptionTrack.preferredPair(for: preferredCaptionLanguages, in: s.captionTracks)
+            // Wait for the selected main track before requesting the extra track.
+            target = pair.main?.id == captionTrackID ? pair.secondary : nil
+        } else {
+            target = CaptionTrack.best(for: preferredSecondaryID, in: s.captionTracks + s.translations)
+        }
+        guard let target, target.id != captionTrackID else {
+            if request?.automaticSecondary == true { selectSecondary(nil, remember: false) }
+            return
+        }
+        guard target.id != secondaryTrackID else { return }
+        // Retry a request that produced nothing after 10 s, at most twice for the same track.
+        if let request, request.id == target.id, Self.now - request.at < 10 || request.tries >= 2 { return }
         if secondarySent.count > 64 { secondarySent.removeAll() }
-        selectSecondary(target.id, remember: false)
+        selectSecondary(target.id, remember: false, automatic: automatic)
     }
 
     // MARK: Recently played

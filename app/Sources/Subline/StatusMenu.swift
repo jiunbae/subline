@@ -37,6 +37,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             guard let self else { return }
             let m = NSMenu(); m.autoenablesItems = false
             self.addCaptionLanguages(to: m)
+            self.addPreferredLanguages(to: m)
             m.addItem(.separator())
             self.addSecondaryLanguages(to: m)
             m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
@@ -188,6 +189,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         // Captions
         let cap = NSMenuItem(title: L10n.string("Captions"), action: nil, keyEquivalent: "")
         let cm = NSMenu()
+        addPreferredLanguages(to: cm)
         if !model.captionTracks.isEmpty {
             let lang = NSMenuItem(title: L10n.string("Language"), action: nil, keyEquivalent: "")
             let lm = NSMenu(); lm.autoenablesItems = false
@@ -293,24 +295,95 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         addTranslations(to: m, current: model.captionTrackID, action: #selector(pickCaption(_:)))
     }
 
+    private func addPreferredLanguages(to menu: NSMenu) {
+        let item = NSMenuItem(title: L10n.string("Preferred Languages…"),
+                              action: #selector(editPreferredLanguages), keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+    }
+
+    @objc private func editPreferredLanguages() {
+        let alert = NSAlert()
+        alert.messageText = L10n.string("Preferred Languages…")
+        alert.informativeText = L10n.string("Choose up to three languages in order of preference. Leave all three unset to turn off language preferences.")
+        alert.addButton(withTitle: L10n.string("Save"))
+        alert.addButton(withTitle: L10n.string("Cancel"))
+
+        let selected = model.preferredCaptionLanguages
+        let locale = L10n.locale
+        let fallbackCodes = Locale.LanguageCode.isoLanguageCodes.map(\.identifier).filter { $0.count == 2 }
+            + ["zh-Hans", "zh-Hant"] + model.captionTracks.map(\.lang) + selected
+        let fallback = Set(fallbackCodes).map { code in
+            CaptionTrack(id: code.lowercased(), lang: code, name: locale.localizedString(forIdentifier: code) ?? code)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        var seen = Set<String>()
+        let tracks = (model.translations + fallback).filter { seen.insert($0.lang.lowercased()).inserted }
+        let languages = orderedLanguageTracks(tracks)
+
+        let rows = NSStackView()
+        rows.orientation = .vertical
+        rows.alignment = .leading
+        rows.spacing = 8
+        let pickers = (0..<3).map { index in
+            let picker = NSPopUpButton()
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let none = NSMenuItem(title: L10n.string("None"), action: nil, keyEquivalent: "")
+            menu.addItem(none)
+            menu.addItem(.separator())
+            for (group, tracks) in [languages.preferred, languages.other].enumerated() where !tracks.isEmpty {
+                if group == 1 && !languages.preferred.isEmpty { menu.addItem(.separator()) }
+                for track in tracks {
+                    let item = NSMenuItem(title: track.name, action: nil, keyEquivalent: "")
+                    item.representedObject = track.lang.lowercased()
+                    menu.addItem(item)
+                }
+            }
+            picker.menu = menu
+            let label = L10n.format("Preference %d", index + 1)
+            picker.setAccessibilityLabel(label)
+            let existing = index < selected.count ? selected[index] : nil
+            picker.select(menu.items.first { ($0.representedObject as? String) == existing } ?? none)
+            picker.widthAnchor.constraint(equalToConstant: 190).isActive = true
+            let row = NSStackView(views: [NSTextField(labelWithString: label), picker])
+            row.spacing = 12
+            rows.addArrangedSubview(row)
+            return picker
+        }
+        rows.setFrameSize(rows.fittingSize)
+        alert.accessoryView = rows
+        alert.window.initialFirstResponder = pickers.first
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        seen.removeAll()
+        let codes = pickers.compactMap { $0.selectedItem?.representedObject as? String }
+        model.setPreferredCaptionLanguages(codes.filter { seen.insert($0).inserted })
+    }
+
+    private func orderedLanguageTracks(_ tracks: [CaptionTrack]) -> (preferred: [CaptionTrack], other: [CaptionTrack]) {
+        let preferred = Locale.preferredLanguages.compactMap { Locale(identifier: $0).language.languageCode?.identifier }
+        var seen = Set<String>()
+        let top = preferred.compactMap { code in tracks.first { $0.lang == code || $0.lang.hasPrefix(code + "-") } }
+            .filter { seen.insert($0.id).inserted }
+        return (top, tracks.filter { !seen.contains($0.id) })
+    }
+
     /// "Auto-translate ▸" submenu: the user's system languages first, then everything YouTube offers.
     private func addTranslations(to m: NSMenu, current: String?, action: Selector, excluding: String? = nil) {
         let translations = model.translations.filter { $0.id != excluding }
         guard !translations.isEmpty else { return }
         let item = NSMenuItem(title: L10n.string("Auto-translate"), action: nil, keyEquivalent: "")
         let sub = NSMenu(); sub.autoenablesItems = false
-        let preferred = Locale.preferredLanguages.compactMap { Locale(identifier: $0).language.languageCode?.identifier }
-        let top = preferred.compactMap { code in translations.first { $0.lang == code || $0.lang.hasPrefix(code + "-") } }
+        let languages = orderedLanguageTracks(translations)
         func add(_ t: CaptionTrack) {
             let i = NSMenuItem(title: Self.fit(t.name), action: action, keyEquivalent: "")
             i.target = self; i.representedObject = t.id
             i.state = current == t.id ? .on : .off
             sub.addItem(i)
         }
-        var seen = Set<String>()
-        for t in top where seen.insert(t.id).inserted { add(t) }
-        if !seen.isEmpty { sub.addItem(.separator()) }
-        for t in translations where !seen.contains(t.id) { add(t) }
+        for t in languages.preferred { add(t) }
+        if !languages.preferred.isEmpty && !languages.other.isEmpty { sub.addItem(.separator()) }
+        for t in languages.other { add(t) }
         item.submenu = sub
         if current?.hasPrefix("x-") == true { item.state = .on }
         m.addItem(item)

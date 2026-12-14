@@ -167,3 +167,8 @@
 "Outline" = "Outline";
 "Faint Backdrop" = "Faint Backdrop";
 "Outline + Backdrop" = "Outline + Backdrop";
+"Preferred Languages…" = "Preferred Languages…";
+"Choose up to three languages in order of preference. Leave all three unset to turn off language preferences." = "Choose up to three languages in order of preference. Leave all three unset to turn off language preferences.";
+"Preference %d" = "Preference %d";
+"Save" = "Save";
+"Cancel" = "Cancel";

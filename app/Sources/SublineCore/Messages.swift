@@ -93,6 +93,27 @@ public struct CaptionTrack: Codable, Sendable, Equatable, Identifiable {
         let candidates = sameLang + sameBase
         return candidates.first(where: { !$0.isAuto }) ?? candidates.first
     }
+
+    /// Rank original tracks by quality first, then by language. Unlisted languages come last.
+    public static func preferredPair(for languages: [String], in tracks: [CaptionTrack])
+        -> (main: CaptionTrack?, secondary: CaptionTrack?) {
+        func rank(_ track: CaptionTrack) -> (Int, Int) {
+            let language = track.lang.lowercased()
+            let base = language.prefix { $0 != "-" }
+            for (index, preferred) in languages.enumerated() {
+                if language == preferred { return (index, 0) }
+                if base == preferred.prefix(while: { $0 != "-" }) { return (index, 1) }
+            }
+            return (languages.count, 0)
+        }
+
+        let original = tracks.filter { !$0.isTranslation }
+        let manual = original.filter { !$0.isAuto }.min { rank($0) < rank($1) }
+        let generated = original.filter(\.isAuto).min { rank($0) < rank($1) }
+        guard let manual else { return (generated, nil) }
+        let secondary = generated.flatMap { rank($0).0 < rank(manual).0 ? $0 : nil }
+        return (manual, secondary)
+    }
 }
 
 public struct CaptionTrackList: Codable, Sendable, Equatable {

@@ -174,6 +174,7 @@ Publishing to the Chrome Web Store (public listing, live) and the one-click inst
 | Caption sync | Menu bar → Captions → Earlier/Later (±0.5s) |
 | Captions on YouTube | Captured from the player's own caption request. If CC is off, the app briefly toggles CC and restores it (Captions → **Auto-Connect Captions**, on by default; **Connect Captions** does it manually) |
 | Caption language | Captions → Language, or the CC pill in the hover controls. The choice is remembered and applied to later videos that offer that language (manual tracks before auto-generated). The player's own CC state and language are restored |
+| Preferred languages | Captions → Preferred Languages… offers three language menus in priority order. The main subtitle prefers manual tracks, with unlisted languages ranked last within each quality tier. A higher-priority auto-generated track can appear as the second subtitle. A manual main selection overrides the list for the current video |
 | Auto-translate | Language / Second Language → Auto-translate ▸ (your system languages first): the player translates its caption track, e.g. English original + Korean translation |
 | Auto-generated captions | Rebuilt into sentences from YouTube's per-word timing (breaks at punctuation, pauses, or ~26 CJK / 48 Latin chars) instead of its rolling windows |
 | Second language | Captions → Second Language (or the CC pill): a sub track shown under the main line, and under each row in the Lyrics layout. Remembered like the main language; it replaces the next-line preview |
