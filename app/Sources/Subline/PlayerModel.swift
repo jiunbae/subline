@@ -530,6 +530,8 @@ final class PlayerModel {
             assign(\.lyricsCandidates, []); assign(\.lyricsChosenID, nil); assign(\.lyricsSearching, false)
             derivedTask?.cancel(); derivedTask = nil; derivedSig = nil; pendingDownload = nil
             assign(\.derivedNote, nil)
+            // The previous video's caption request and its timeout don't carry over (this video asks anew).
+            setLoading(false)
         }
         assign(\.hasTrack, true)
         assign(\.title, t.title)
