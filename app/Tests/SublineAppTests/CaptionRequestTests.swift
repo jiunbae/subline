@@ -34,6 +34,7 @@ final class Harness {
     }
 
     func tearDown() {
+        model.setVisible(false) // cancels a cue timer armed while the panel was showing
         defaults.removePersistentDomain(forName: suite)
         PlayerModel.defaults = .standard
         PlayerModel.clock = { ProcessInfo.processInfo.systemUptime }

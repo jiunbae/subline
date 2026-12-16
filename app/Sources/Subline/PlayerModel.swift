@@ -263,14 +263,14 @@ final class PlayerModel {
     var preferredCaptionID: String? = PlayerModel.defaults.string(forKey: "captionTrack") {
         didSet { PlayerModel.defaults.set(preferredCaptionID, forKey: "captionTrack") }
     }
-    private(set) var preferredCaptionLanguages = UserDefaults.standard.stringArray(forKey: "preferredCaptionLanguages") ?? []
+    private(set) var preferredCaptionLanguages = PlayerModel.defaults.stringArray(forKey: "preferredCaptionLanguages") ?? []
     @ObservationIgnored private var manualCaptionID: String?
     @ObservationIgnored private var secondaryDisabledForVideo = false
 
     func setPreferredCaptionLanguages(_ languages: [String]) {
         guard languages != preferredCaptionLanguages else { return }
         preferredCaptionLanguages = languages
-        UserDefaults.standard.set(languages, forKey: "preferredCaptionLanguages")
+        PlayerModel.defaults.set(languages, forKey: "preferredCaptionLanguages")
         manualCaptionID = nil
         secondaryDisabledForVideo = false
         if let currentVideo { captionSelectSent[currentVideo] = nil }
