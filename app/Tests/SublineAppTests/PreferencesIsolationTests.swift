@@ -37,7 +37,7 @@ struct PreferencesIsolation {
         #expect(h.defaults.string(forKey: "clearContrast") == m.clearContrast.rawValue)
         #expect(h.defaults.object(forKey: "opacity") as? Double == 0.42)
         #expect(h.defaults.object(forKey: "autoCaptions") as? Bool == false)
-        #expect(h.defaults.bool(forKey: "showNextLine") == false)
+        #expect(h.defaults.object(forKey: "showNextLine") as? Bool == false) // stored, not just absent
         #expect((h.defaults.dictionary(forKey: "syncOffsets") as? [String: Double])?["yt:v1"] == 1.5)
         #expect(h.defaults.string(forKey: "captionTrack") == "ja")
         #expect(h.defaults.string(forKey: "captionTrack2") == "en")
@@ -46,6 +46,9 @@ struct PreferencesIsolation {
     }
 
     @Test func nextHarnessStartsEmpty() {
+        let first = Harness()
+        for k in Self.keys { first.defaults.set("left over", forKey: k) }
+        first.tearDown()
         let h = Harness(); defer { h.tearDown() }
         for k in Self.keys { #expect(h.defaults.object(forKey: k) == nil, "\(k)") }
         h.defaults.set("x", forKey: "captionTrack")
