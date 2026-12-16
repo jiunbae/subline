@@ -34,7 +34,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>dev.jiun.subline</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleLocalizations</key><array><string>en</string><string>ko</string></array>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>ko</string><string>zh-CN</string></array>
   <key>CFBundleName</key><string>Subline</string>
   <key>CFBundleDisplayName</key><string>Subline</string>
   <key>CFBundleExecutable</key><string>Subline</string>

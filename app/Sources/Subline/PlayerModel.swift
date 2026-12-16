@@ -277,7 +277,7 @@ final class PlayerModel {
         PlayerModel.defaults.set(languages, forKey: "preferredCaptionLanguages")
         manualCaptionID = nil
         secondaryDisabledForVideo = false
-        if let currentVideo { captionSelectSent[currentVideo] = nil }
+        if let currentVideo { captionSelectSent[currentVideo] = nil; secondarySent[currentVideo] = nil }
         refresh()
     }
     /// Remembered secondary track (nil = off).
@@ -1022,7 +1022,7 @@ final class PlayerModel {
         // Stop at the end of media; never re-arm for a deadline that already passed.
         if let d = clock.duration, d > 0, position >= d { return }
         let boundaries = [s.timeline.nextBoundary(after: mediaT), estimate?.nextBoundary(after: mediaT),
-                          secondaryCues.isEmpty ? nil : s.secondaryTimeline.nextBoundary(after: mediaT)].compactMap { $0 }
+                          secondaryCues.isEmpty || secondaryFollowsRows ? nil : s.secondaryTimeline.nextBoundary(after: mediaT)].compactMap { $0 }
         guard let boundary = boundaries.min(),
               let wall = clock.wallTime(forMedia: boundary + captionOffset), wall > now - 0.05 else { return }
         let delay = max(0.01, wall - now + 0.005)

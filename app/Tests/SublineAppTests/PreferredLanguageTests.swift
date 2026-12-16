@@ -48,6 +48,14 @@ struct PreferredLanguages {
         #expect(h.defaults.stringArray(forKey: "preferredCaptionLanguages") == ["ko"])
         #expect(h.picks == ["1:ja", "1:en", "1:ko"])
     }
+
+    @Test func noTrackInAListedLanguageLeavesThePlayersChoice() {
+        let h = Harness(prefs: ["preferredCaptionLanguages": ["ko"]]); defer { h.tearDown() }
+        h.play(["de", "fr"]); h.cues("de") // the page shows de
+        h.advance(30); h.clock()
+        #expect(h.picks.isEmpty)
+        #expect(h.model.captionTrackID == "de")
+    }
 }
 
 @Suite(.serialized) @MainActor
@@ -96,6 +104,16 @@ struct AutomaticSecondLine {
         h.advance(30); h.clock()
         #expect(h.picks == ["1:en", "2:ja:asr", "1:ko", "2:"]) // cleared once
         #expect(h.model.secondaryTrackID == nil)
+    }
+
+    @Test func changingTheListAllowsANewRequestAfterTheRetriesRanOut() {
+        let h = Harness(prefs: Self.prefs); defer { h.tearDown() }
+        h.play(["en", "ja:asr"]); h.cues("en")
+        h.advance(10); h.clock() // nothing arrived: one retry
+        h.advance(30); h.clock()
+        #expect(h.picks == ["1:en", "2:ja:asr", "2:ja:asr"])
+        h.model.setPreferredCaptionLanguages(["ja", "en", "fr"])
+        #expect(h.picks == ["1:en", "2:ja:asr", "2:ja:asr", "2:ja:asr"])
     }
 
     @Test func turnedOffStaysOffForThisVideoOnly() {

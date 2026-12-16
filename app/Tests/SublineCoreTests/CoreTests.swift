@@ -215,6 +215,18 @@ import Foundation
         #expect(CaptionTrack.preferredPair(for: ["en", "ja"], in: [japanese, CaptionTrack(id: "en", lang: "en", name: "English")]).secondary == nil)
     }
 
+    @Test func noListedLanguageLeavesTheChoiceToThePlayer() {
+        let german = CaptionTrack(id: "de", lang: "de", name: "German")
+        let french = CaptionTrack(id: "fr", lang: "fr", name: "French")
+        let frenchAuto = CaptionTrack(id: "fr:asr", lang: "fr", name: "French", kind: "asr")
+        let korean = CaptionTrack(id: "x-ko", lang: "ko", name: "Korean", kind: "translation")
+        let pair = CaptionTrack.preferredPair(for: ["ko"], in: [german, french, frenchAuto, korean])
+        #expect(pair.main == nil)
+        #expect(pair.secondary == nil)
+        #expect(CaptionTrack.preferredPair(for: ["ko"], in: [frenchAuto]).main == nil)
+        #expect(CaptionTrack.preferredPair(for: [], in: [german]).main == nil)
+    }
+
     let tracks = [CaptionTrack(id: "en", lang: "en", name: "English"),
                   CaptionTrack(id: "en:asr", lang: "en", name: "English (auto-generated)", kind: "asr"),
                   CaptionTrack(id: "ko:asr", lang: "ko", name: "Korean (auto-generated)", kind: "asr"),
