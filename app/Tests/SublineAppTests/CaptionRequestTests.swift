@@ -3,7 +3,7 @@ import Testing
 @testable import Subline
 import SublineCore
 
-/// A PlayerModel with its own preferences suite, a clock the test moves, delayed work collected instead
+/// A PlayerModel with its own in-memory preferences, a clock the test moves, delayed work collected instead
 /// of scheduled, and outgoing messages recorded. Tracks carry no title or artwork URLs and are on
 /// YouTube, so no recents are saved and no lyrics, artwork download or derived line starts (an artwork
 /// task with no URLs may start and do nothing). RecentStore still *reads* the standard defaults at init.
@@ -11,8 +11,7 @@ import SublineCore
 /// tasks) runs in the middle of a test and the static seams are never shared.
 @MainActor
 final class Harness {
-    let suite = "subline-tests-\(UUID().uuidString)"
-    let defaults: UserDefaults
+    let defaults = MemoryDefaults()
     var now = 1000.0
     var delayed: [(at: Double, work: DispatchWorkItem)] = []
     var sent: [Outgoing] = []
@@ -20,7 +19,6 @@ final class Harness {
     let conn = 7, tab = 1
 
     init(prefs: [String: Any] = [:]) {
-        defaults = UserDefaults(suiteName: suite)!
         defaults.set(false, forKey: "debugDump") // would write to the real support folder
         for (k, v) in prefs { defaults.set(v, forKey: k) }
         PlayerModel.defaults = defaults
@@ -35,7 +33,6 @@ final class Harness {
 
     func tearDown() {
         model.setVisible(false) // cancels a cue timer armed while the panel was showing
-        defaults.removePersistentDomain(forName: suite)
         PlayerModel.defaults = .standard
         PlayerModel.clock = { ProcessInfo.processInfo.systemUptime }
         PlayerModel.after = { seconds, work in DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work) }
