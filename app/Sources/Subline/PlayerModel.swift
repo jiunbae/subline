@@ -111,7 +111,9 @@ final class PlayerModel {
     /// For each main cue, the secondary text that overlaps its start (Lyrics layout rows).
     private(set) var secondaryByRow: [String?] = []
     /// Recently played videos (newest first) and their thumbnails, for the idle overlay.
-    private(set) var recents: [RecentTrack] = RecentStore.load()
+    private(set) var recents: [RecentTrack]
+    /// The app starts from the saved list; tests pass their own, so nothing saved is read.
+    init(recents: [RecentTrack] = RecentStore.load()) { self.recents = recents }
     private(set) var recentThumbs: [String: NSImage] = [:]
     /// The connected extension is older than the one bundled with this app (reload it).
     private(set) var extensionOutdated: (running: String, bundled: String)?
@@ -213,6 +215,8 @@ final class PlayerModel {
         var at: Double
         var tries: Int
         var automaticSecondary = false
+        /// Tab the main-text request went to (nil for second-line requests).
+        var key: TabKey? = nil
     }
     @ObservationIgnored private var captionSelectSent: [String: CaptionRequest] = [:] // videoId → request
     private func recentRequest(_ vid: String) -> CaptionRequest? {
@@ -346,7 +350,18 @@ final class PlayerModel {
     }
 
     func handle(conn: Int, _ msg: Incoming) {
-        if store.apply(msg, conn: conn, now: Self.now) { refresh() }
+        // A video (re)entering a tab: the store starts that tab over (no text, no track list), so a main-text
+        // request this tab got on an earlier visit of the same video is spent; the new visit asks anew.
+        var entered: (key: TabKey, vid: String)?
+        if case let .track(tab, _, info) = msg {
+            let k = TabKey(conn: conn, tab: tab)
+            if store.tabs[k]?.track?.videoId != info.videoId { entered = (k, info.videoId) }
+        }
+        let changed = store.apply(msg, conn: conn, now: Self.now)
+        if let e = entered, store.tabs[e.key]?.track?.videoId == e.vid, captionSelectSent[e.vid]?.key == e.key {
+            captionSelectSent[e.vid] = nil
+        }
+        if changed { refresh() }
         if case .hello = msg { checkExtensionVersion() }
     }
 
@@ -425,7 +440,7 @@ final class PlayerModel {
         // Main and sub can't be the same track (incl. the same auto-translation).
         if secondaryTrackID == id || (remember && preferredSecondaryID == id) { selectSecondary(nil, remember: remember) }
         let tries = remember ? 1 : (captionSelectSent[vid].map { $0.id == id ? $0.tries + 1 : 1 } ?? 1)
-        captionSelectSent[vid] = CaptionRequest(id: id, at: Self.now, tries: tries)
+        captionSelectSent[vid] = CaptionRequest(id: id, at: Self.now, tries: tries, key: k)
         send?(.selectCaptions(tab: k.tab, trackID: id), k.conn)
         setLoading(true)
     }

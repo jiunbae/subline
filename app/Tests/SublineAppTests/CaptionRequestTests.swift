@@ -6,7 +6,7 @@ import SublineCore
 /// A PlayerModel with its own in-memory preferences, a clock the test moves, delayed work collected instead
 /// of scheduled, and outgoing messages recorded. Tracks carry no title or artwork URLs and are on
 /// YouTube, so no recents are saved and no lyrics, artwork download or derived line starts (an artwork
-/// task with no URLs may start and do nothing). RecentStore still *reads* the standard defaults at init.
+/// task with no URLs may start and do nothing). The model starts with no recents, so RecentStore isn't read.
 /// Every test is synchronous on the main actor and uses one harness, so no main-queue work (timers,
 /// tasks) runs in the middle of a test and the static seams are never shared.
 @MainActor
@@ -24,7 +24,7 @@ final class Harness {
         PlayerModel.defaults = defaults
         PlayerModel.clock = { [unowned self] in self.now }
         PlayerModel.after = { [unowned self] seconds, work in self.delayed.append((self.now + seconds, work)) }
-        model = PlayerModel()
+        model = PlayerModel(recents: [])
         model.send = { [unowned self] msg, _ in
             if case .visibility = msg { return }
             self.sent.append(msg)
