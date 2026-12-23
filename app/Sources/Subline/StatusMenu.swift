@@ -394,9 +394,15 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let header = NSMenuItem(title: L10n.string("Second Language"), action: nil, keyEquivalent: "")
         header.isEnabled = false
         m.addItem(header)
+        if !model.preferredCaptionLanguages.isEmpty {
+            let auto = NSMenuItem(title: L10n.string("Automatic (Preferred Languages)"), action: #selector(pickAutomaticSecondary), keyEquivalent: "")
+            auto.target = self
+            auto.state = model.automaticSecondary ? .on : .off
+            m.addItem(auto)
+        }
         let off = NSMenuItem(title: L10n.string("None"), action: #selector(pickSecondary(_:)), keyEquivalent: "")
         off.target = self; off.representedObject = ""
-        off.state = model.secondaryTrackID == nil && !DerivedLines.isDerived(model.preferredSecondaryID) ? .on : .off
+        off.state = model.secondaryTrackID == nil && !model.automaticSecondary && !DerivedLines.isDerived(model.preferredSecondaryID) ? .on : .off
         m.addItem(off)
         // Made on this Mac from the main text.
         let roman = NSMenuItem(title: L10n.string("Romanization"), action: #selector(pickSecondary(_:)), keyEquivalent: "")
@@ -504,6 +510,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         guard let id = s.representedObject as? String else { return }
         model.selectSecondary(id.isEmpty ? nil : id)
     }
+
+    @objc private func pickAutomaticSecondary() { model.selectAutomaticSecondary() }
 
     @objc private func pickCaption(_ s: NSMenuItem) {
         if let id = s.representedObject as? String { model.selectCaptions(id) }

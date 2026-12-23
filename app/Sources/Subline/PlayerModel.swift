@@ -269,21 +269,26 @@ final class PlayerModel {
     }
     private(set) var preferredCaptionLanguages = PlayerModel.defaults.stringArray(forKey: "preferredCaptionLanguages") ?? []
     @ObservationIgnored private var manualCaptionID: String?
-    @ObservationIgnored private var secondaryDisabledForVideo = false
 
     func setPreferredCaptionLanguages(_ languages: [String]) {
         guard languages != preferredCaptionLanguages else { return }
         preferredCaptionLanguages = languages
         PlayerModel.defaults.set(languages, forKey: "preferredCaptionLanguages")
         manualCaptionID = nil
-        secondaryDisabledForVideo = false
         if let currentVideo { captionSelectSent[currentVideo] = nil; secondarySent[currentVideo] = nil }
         refresh()
     }
-    /// Remembered secondary track (nil = off).
+    /// Remembered secondary track. nil: none, or automatic while preferred languages are set (an
+    /// auto-generated track in a better-ranked language); `secondaryOffID`: none, even then.
     var preferredSecondaryID: String? = PlayerModel.defaults.string(forKey: "captionTrack2") {
         didSet { PlayerModel.defaults.set(preferredSecondaryID, forKey: "captionTrack2") }
     }
+
+    /// Stored for "None" while preferred languages are set, so the automatic second line stays off
+    /// on later videos too. Matches no track.
+    static let secondaryOffID = "-"
+    /// The second line follows the preferred languages (no remembered track, not turned off).
+    var automaticSecondary: Bool { preferredSecondaryID == nil && !preferredCaptionLanguages.isEmpty }
 
     var showNextLine: Bool = PlayerModel.defaults.object(forKey: "showNextLine") as? Bool ?? true {
         didSet { PlayerModel.defaults.set(showNextLine, forKey: "showNextLine") }
@@ -402,10 +407,7 @@ final class PlayerModel {
         guard let k = store.activeKey, let vid = store.active?.track?.videoId else { return }
         if let id, id == captionTrackID { return } // the main track can't also be the sub
         derivedTask?.cancel(); derivedSig = nil
-        if remember {
-            preferredSecondaryID = id
-            secondaryDisabledForVideo = id == nil
-        }
+        if remember { preferredSecondaryID = id ?? (preferredCaptionLanguages.isEmpty ? nil : Self.secondaryOffID) }
         if DerivedLines.isDerived(id) || (id == nil && DerivedLines.isDerived(secondaryTrackID)) {
             // Made on this Mac: stop any YouTube sub track, then (re)build from the main text.
             if k.conn != NativePlayers.conn, secondaryTrackID != nil, !DerivedLines.isDerived(secondaryTrackID) {
@@ -426,6 +428,20 @@ final class PlayerModel {
         }
     }
 
+    /// Back to the automatic second line (preferred languages): forgets the remembered track or "None".
+    /// What's showing now is kept only if it's the automatic choice.
+    func selectAutomaticSecondary() {
+        guard preferredSecondaryID != nil else { return }
+        let current = secondaryTrackID
+        preferredSecondaryID = nil
+        if DerivedLines.isDerived(current) {
+            selectSecondary(nil, remember: false)
+        } else if let vid = currentVideo {
+            secondarySent[vid] = current.map { CaptionRequest(id: $0, at: Self.now, tries: 1, automaticSecondary: true) }
+        }
+        refresh()
+    }
+
     private func clearSecondary(_ k: TabKey, _ vid: String) {
         let empty = CueSet(videoId: vid, source: "derived", lang: nil, kind: "manual", synced: true, cues: [], slot: 2)
         store.apply(.cues(tab: k.tab, seq: nil, empty), conn: k.conn, now: Self.now)
@@ -438,7 +454,11 @@ final class PlayerModel {
             else { manualCaptionID = id }
         }
         // Main and sub can't be the same track (incl. the same auto-translation).
-        if secondaryTrackID == id || (remember && preferredSecondaryID == id) { selectSecondary(nil, remember: remember) }
+        if secondaryTrackID == id || (remember && preferredSecondaryID == id) {
+            // The track moved to the main line; that isn't "None", so an automatic second line stays on.
+            if remember { preferredSecondaryID = nil }
+            selectSecondary(nil, remember: false)
+        }
         let tries = remember ? 1 : (captionSelectSent[vid].map { $0.id == id ? $0.tries + 1 : 1 } ?? 1)
         captionSelectSent[vid] = CaptionRequest(id: id, at: Self.now, tries: tries, key: k)
         send?(.selectCaptions(tab: k.tab, trackID: id), k.conn)
@@ -525,7 +545,6 @@ final class PlayerModel {
             derivedTask?.cancel(); derivedTask = nil; derivedSig = nil; derivedFor = []
             currentVideo = nil
             manualCaptionID = nil
-            secondaryDisabledForVideo = false
             timer?.cancel()
             onPresence?(false, false, nil)
             if Self.debugDump { dumpState() }
@@ -534,7 +553,6 @@ final class PlayerModel {
         if currentVideo != t.videoId {
             currentVideo = t.videoId
             manualCaptionID = nil
-            secondaryDisabledForVideo = false
             offsetKey = t.site + ":" + t.videoId
             let saved = (PlayerModel.defaults.dictionary(forKey: "syncOffsets") as? [String: Double])?[offsetKey!] ?? 0
             loadingOffset = true
@@ -660,12 +678,14 @@ final class PlayerModel {
         guard t.site == "yt", !(t.isAd ?? false), s.isPlaying,
               let captionTrackID, !captionsLoading, !DerivedLines.isDerived(preferredSecondaryID) else { return }
         let request = secondarySent[t.videoId]
-        let automatic = preferredSecondaryID == nil && !preferredCaptionLanguages.isEmpty && !secondaryDisabledForVideo
+        let automatic = automaticSecondary
         let target: CaptionTrack?
         if automatic {
             let pair = CaptionTrack.preferredPair(for: preferredCaptionLanguages, in: s.captionTracks)
             // Wait for the selected main track before requesting the extra track.
             target = pair.main?.id == captionTrackID ? pair.secondary : nil
+        } else if preferredSecondaryID == Self.secondaryOffID {
+            target = nil
         } else {
             target = CaptionTrack.best(for: preferredSecondaryID, in: s.captionTracks + s.translations)
         }

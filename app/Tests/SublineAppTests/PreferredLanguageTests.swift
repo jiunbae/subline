@@ -116,17 +116,67 @@ struct AutomaticSecondLine {
         #expect(h.picks == ["1:en", "2:ja:asr", "2:ja:asr", "2:ja:asr"])
     }
 
-    @Test func turnedOffStaysOffForThisVideoOnly() {
+    @Test func turnedOffStaysOffOnLaterVideos() {
         let h = Harness(prefs: Self.prefs); defer { h.tearDown() }
         h.play(["en", "ja:asr"]); h.cues("en"); h.cues("ja:asr", slot: 2)
         h.model.selectSecondary(nil)
         #expect(h.picks == ["1:en", "2:ja:asr", "2:"])
+        #expect(h.defaults.string(forKey: "captionTrack2") == PlayerModel.secondaryOffID)
+        #expect(!h.model.automaticSecondary)
         h.emptySecondary()
         h.advance(30); h.clock()
         #expect(h.picks == ["1:en", "2:ja:asr", "2:"])
-        #expect(h.model.secondaryTrackID == nil)
         h.play(["en", "ja:asr"], "v2"); h.cues("en", "v2")
-        #expect(h.picks == ["1:en", "2:ja:asr", "2:", "1:en", "2:ja:asr"])
+        h.advance(30); h.clock("v2")
+        #expect(h.picks == ["1:en", "2:ja:asr", "2:", "1:en"]) // no automatic second line on v2 either
+        #expect(h.model.secondaryTrackID == nil)
+    }
+
+    @Test func automaticComesBackFromTheMenu() {
+        let h = Harness(prefs: Self.prefs.merging(["captionTrack2": PlayerModel.secondaryOffID]) { $1 })
+        defer { h.tearDown() }
+        h.play(["en", "ja:asr"]); h.cues("en")
+        h.advance(30); h.clock()
+        #expect(h.picks == ["1:en"])
+        h.model.selectAutomaticSecondary()
+        #expect(h.picks == ["1:en", "2:ja:asr"])
+        #expect(h.model.automaticSecondary)
+        #expect(h.defaults.string(forKey: "captionTrack2") == nil)
+    }
+
+    @Test func automaticReplacesARememberedTrack() {
+        let h = Harness(prefs: Self.prefs.merging(["captionTrack2": "ko"]) { $1 }); defer { h.tearDown() }
+        h.play(["en", "ja:asr", "ko"]); h.cues("en")
+        #expect(h.picks == ["1:en", "2:ko"])
+        h.cues("ko", slot: 2)
+        h.model.selectAutomaticSecondary()
+        #expect(h.picks == ["1:en", "2:ko", "2:ja:asr"])
+    }
+
+    @Test func automaticClearsARememberedTrackWhenNothingRanksAbove() {
+        let h = Harness(prefs: Self.prefs.merging(["captionTrack2": "ko"]) { $1 }); defer { h.tearDown() }
+        h.play(["en", "ko"]); h.cues("en"); h.cues("ko", slot: 2)
+        #expect(h.picks == ["1:en", "2:ko"])
+        h.model.selectAutomaticSecondary()
+        #expect(h.picks == ["1:en", "2:ko", "2:"]) // no auto track ranks above en: the line goes
+    }
+
+    @Test func promotingTheAutomaticTrackToMainDoesNotTurnAutomaticOff() {
+        let h = Harness(prefs: Self.prefs); defer { h.tearDown() }
+        h.play(["en", "ja:asr"]); h.cues("en"); h.cues("ja:asr", slot: 2)
+        h.model.selectCaptions("ja:asr")
+        #expect(h.defaults.string(forKey: "captionTrack2") == nil)
+        h.emptySecondary(); h.cues("ja:asr")
+        h.play(["en", "ja:asr"], "v2"); h.cues("en", "v2")
+        #expect(h.picks == ["1:en", "2:ja:asr", "2:", "1:ja:asr", "1:en", "2:ja:asr"])
+    }
+
+    @Test func withoutPreferredLanguagesNoneIsJustNil() {
+        let h = Harness(); defer { h.tearDown() }
+        h.play(["en", "ko"]); h.cues("en")
+        h.model.selectSecondary("ko"); h.model.selectSecondary(nil)
+        #expect(h.defaults.string(forKey: "captionTrack2") == nil)
+        #expect(!h.model.automaticSecondary)
     }
 }
 
