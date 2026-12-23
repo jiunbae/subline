@@ -168,6 +168,7 @@ Publishing to the Chrome Web Store (public listing, live) and the one-click inst
 | Clear style contrast | Style → Clear Style Contrast: Soft Shadow (default), Outline, Faint Backdrop, or both, for text over white pages or busy pictures |
 | Show/hide automatically | On by default: appears when playback starts, fades 2.5 s after the tab goes away or after 5 min paused. A manual hide lasts for the current video |
 | Play/pause | Double-click the panel · hover controls · ⌃⌥⌘Space |
+| Replay the current line | ⌃⌥⌘R or the menu bar → Replay Line. In the first second of a line it goes to the line before, so pressing again steps back. Resumes if paused; needs timed text |
 | Show/hide overlay | ⌃⌥⌘O |
 | Click-through (mouse passes through) | ⌃⌥⌘L or the menu bar → Click-Through |
 | Layouts | Menu bar → Layout: Cover / Cover + Line / Lyrics / Mini |

@@ -44,7 +44,7 @@ public struct CueTimeline: Sendable, Equatable {
     public static let empty = CueTimeline(cues: [], synced: false)
 
     /// Index of the last cue with s <= t, or nil.
-    func lastStarted(at t: Double) -> Int? {
+    public func lastStarted(at t: Double) -> Int? {
         var lo = 0, hi = cues.count
         while lo < hi {
             let mid = (lo + hi) / 2

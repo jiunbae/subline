@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.panel.setClickThrough(!self.model.clickThrough)
         }
+        hotkeys.register(keyCode: kVK_ANSI_R) { [weak self] in self?.model.replayLine() }
         hotkeys.register(keyCode: kVK_Space) { [weak self] in self?.model.command("toggle") }
     }
 

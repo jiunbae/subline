@@ -188,6 +188,19 @@ final class PlayerModel {
         command("seek", t: max(0, cues[i].s + captionOffset + 0.01))
     }
 
+    /// Timed text to replay (not during an ad: the times belong to the video behind it).
+    var canReplayLine: Bool { synced && !cues.isEmpty && !isAd }
+    /// Plays the current line again, or the last one during a gap. Within a second of a line's start it
+    /// goes to the line before, so a line missed just now, or a second press, steps back.
+    func replayLine() {
+        guard canReplayLine, let s = store.active else { return }
+        let t = position() - captionOffset
+        guard var i = s.timeline.lastStarted(at: t), cues.indices.contains(i) else { return }
+        if i > 0, t - cues[i].s < 1 { i -= 1 }
+        seek(toCue: i)
+        if !isPlaying { command("play") }
+    }
+
     @ObservationIgnored private(set) var store = SessionStore()
     @ObservationIgnored var send: ((Outgoing, Int?) -> Void)?
     /// Spotify / Apple Music source (menu toggle).
