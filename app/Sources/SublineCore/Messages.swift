@@ -94,7 +94,8 @@ public struct CaptionTrack: Codable, Sendable, Equatable, Identifiable {
         return candidates.first(where: { !$0.isAuto }) ?? candidates.first
     }
 
-    /// Rank original tracks by quality first, then by language. Unlisted languages come last.
+    /// Rank original tracks by quality first, then by language. Unlisted languages come last; when
+    /// no original track is in a listed language, there's no preference (nil, nil).
     public static func preferredPair(for languages: [String], in tracks: [CaptionTrack])
         -> (main: CaptionTrack?, secondary: CaptionTrack?) {
         func rank(_ track: CaptionTrack) -> (Int, Int) {
@@ -108,6 +109,7 @@ public struct CaptionTrack: Codable, Sendable, Equatable, Identifiable {
         }
 
         let original = tracks.filter { !$0.isTranslation }
+        guard original.contains(where: { rank($0).0 < languages.count }) else { return (nil, nil) }
         let manual = original.filter { !$0.isAuto }.min { rank($0) < rank($1) }
         let generated = original.filter(\.isAuto).min { rank($0) < rank($1) }
         guard let manual else { return (generated, nil) }

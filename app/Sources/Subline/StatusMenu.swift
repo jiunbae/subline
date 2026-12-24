@@ -110,6 +110,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             add(model.isPlaying ? "Pause" : "Play", #selector(togglePlay))
             add("Next", #selector(next))
             add("Previous", #selector(prev))
+            if model.canReplayLine {
+                add("Replay Line", #selector(replayLine), key: "r", mods: [.control, .option, .command])
+            }
             add("Skip Back 10 Seconds", #selector(skipBack))
             add("Skip Forward 10 Seconds", #selector(skipForward))
             menu.addItem(.separator())
@@ -394,9 +397,15 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let header = NSMenuItem(title: L10n.string("Second Language"), action: nil, keyEquivalent: "")
         header.isEnabled = false
         m.addItem(header)
+        if !model.preferredCaptionLanguages.isEmpty {
+            let auto = NSMenuItem(title: L10n.string("Automatic (Preferred Languages)"), action: #selector(pickAutomaticSecondary), keyEquivalent: "")
+            auto.target = self
+            auto.state = model.automaticSecondary ? .on : .off
+            m.addItem(auto)
+        }
         let off = NSMenuItem(title: L10n.string("None"), action: #selector(pickSecondary(_:)), keyEquivalent: "")
         off.target = self; off.representedObject = ""
-        off.state = model.secondaryTrackID == nil && !DerivedLines.isDerived(model.preferredSecondaryID) ? .on : .off
+        off.state = model.secondaryTrackID == nil && !model.automaticSecondary && !DerivedLines.isDerived(model.preferredSecondaryID) ? .on : .off
         m.addItem(off)
         // Made on this Mac from the main text.
         let roman = NSMenuItem(title: L10n.string("Romanization"), action: #selector(pickSecondary(_:)), keyEquivalent: "")
@@ -505,6 +514,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         model.selectSecondary(id.isEmpty ? nil : id)
     }
 
+    @objc private func pickAutomaticSecondary() { model.selectAutomaticSecondary() }
+
     @objc private func pickCaption(_ s: NSMenuItem) {
         if let id = s.representedObject as? String { model.selectCaptions(id) }
     }
@@ -543,6 +554,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     @objc private func togglePlay() { model.command("toggle") }
     @objc private func next() { model.command("next") }
     @objc private func prev() { model.command("prev") }
+    @objc private func replayLine() { model.replayLine() }
     @objc private func skipBack() { model.skip(by: -10) }
     @objc private func skipForward() { model.skip(by: 10) }
     @objc func toggleOverlay() { panel.toggle() }

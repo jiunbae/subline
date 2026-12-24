@@ -97,6 +97,7 @@ struct OverlayRoot: View {
                 .accessibilityAction(named: Text(model.isPlaying ? "Pause" : "Play")) { model.command("toggle") }
                 .accessibilityAction(named: Text("Next")) { model.command("next") }
                 .accessibilityAction(named: Text("Previous")) { model.command("prev") }
+                .accessibilityAction(named: Text("Replay Line")) { model.replayLine() }
                 .accessibilityAction(named: Text("Skip Back 10 Seconds")) { model.skip(by: -10) }
                 .accessibilityAction(named: Text("Skip Forward 10 Seconds")) { model.skip(by: 10) }
         }

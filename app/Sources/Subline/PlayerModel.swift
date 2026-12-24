@@ -111,7 +111,9 @@ final class PlayerModel {
     /// For each main cue, the secondary text that overlaps its start (Lyrics layout rows).
     private(set) var secondaryByRow: [String?] = []
     /// Recently played videos (newest first) and their thumbnails, for the idle overlay.
-    private(set) var recents: [RecentTrack] = RecentStore.load()
+    private(set) var recents: [RecentTrack]
+    /// The app starts from the saved list; tests pass their own, so nothing saved is read.
+    init(recents: [RecentTrack] = RecentStore.load()) { self.recents = recents }
     private(set) var recentThumbs: [String: NSImage] = [:]
     /// The connected extension is older than the one bundled with this app (reload it).
     private(set) var extensionOutdated: (running: String, bundled: String)?
@@ -150,31 +152,31 @@ final class PlayerModel {
     private(set) var connectionCount = 0
     var hovering = false
     var clickThrough = false
-    var layout: OverlayLayout = OverlayLayout(rawValue: UserDefaults.standard.string(forKey: "layout") ?? "") ?? .coverLine {
-        didSet { UserDefaults.standard.set(layout.rawValue, forKey: "layout") }
+    var layout: OverlayLayout = OverlayLayout(rawValue: PlayerModel.defaults.string(forKey: "layout") ?? "") ?? .coverLine {
+        didSet { PlayerModel.defaults.set(layout.rawValue, forKey: "layout") }
     }
-    var style: OverlayStyle = OverlayStyle(rawValue: UserDefaults.standard.string(forKey: "style") ?? "") ?? .glass {
-        didSet { UserDefaults.standard.set(style.rawValue, forKey: "style") }
+    var style: OverlayStyle = OverlayStyle(rawValue: PlayerModel.defaults.string(forKey: "style") ?? "") ?? .glass {
+        didSet { PlayerModel.defaults.set(style.rawValue, forKey: "style") }
     }
-    var clearContrast: ClearContrast = ClearContrast(rawValue: UserDefaults.standard.string(forKey: "clearContrast") ?? "") ?? .shadow {
-        didSet { UserDefaults.standard.set(clearContrast.rawValue, forKey: "clearContrast") }
+    var clearContrast: ClearContrast = ClearContrast(rawValue: PlayerModel.defaults.string(forKey: "clearContrast") ?? "") ?? .shadow {
+        didSet { PlayerModel.defaults.set(clearContrast.rawValue, forKey: "clearContrast") }
     }
-    var opacity: Double = UserDefaults.standard.object(forKey: "opacity") as? Double ?? 1.0 {
-        didSet { UserDefaults.standard.set(opacity, forKey: "opacity") }
+    var opacity: Double = PlayerModel.defaults.object(forKey: "opacity") as? Double ?? 1.0 {
+        didSet { PlayerModel.defaults.set(opacity, forKey: "opacity") }
     }
     /// When a YouTube video has no captions yet, briefly toggle CC so the player fetches them.
-    var autoCaptions: Bool = UserDefaults.standard.object(forKey: "autoCaptions") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(autoCaptions, forKey: "autoCaptions"); refresh() }
+    var autoCaptions: Bool = PlayerModel.defaults.object(forKey: "autoCaptions") as? Bool ?? true {
+        didSet { PlayerModel.defaults.set(autoCaptions, forKey: "autoCaptions"); refresh() }
     }
     /// Caption delay in seconds: positive shows text later, negative earlier. Remembered per song/video.
     var captionOffset: Double = 0 {
         didSet {
             reschedule()
             guard let k = offsetKey, !loadingOffset else { return }
-            var all = UserDefaults.standard.dictionary(forKey: "syncOffsets") as? [String: Double] ?? [:]
+            var all = PlayerModel.defaults.dictionary(forKey: "syncOffsets") as? [String: Double] ?? [:]
             all[k] = abs(captionOffset) < 0.001 ? nil : captionOffset
             if all.count > 500 { for key in all.keys.filter({ $0 != k }).prefix(all.count - 400) { all[key] = nil } }
-            UserDefaults.standard.set(all, forKey: "syncOffsets")
+            PlayerModel.defaults.set(all, forKey: "syncOffsets")
         }
     }
     @ObservationIgnored private var offsetKey: String?
@@ -184,6 +186,19 @@ final class PlayerModel {
     func seek(toCue i: Int) {
         guard synced, cues.indices.contains(i) else { return }
         command("seek", t: max(0, cues[i].s + captionOffset + 0.01))
+    }
+
+    /// Timed text to replay (not during an ad: the times belong to the video behind it).
+    var canReplayLine: Bool { synced && !cues.isEmpty && !isAd }
+    /// Plays the current line again, or the last one during a gap. Within a second of a line's start it
+    /// goes to the line before, so a line missed just now, or a second press, steps back.
+    func replayLine() {
+        guard canReplayLine, let s = store.active else { return }
+        let t = position() - captionOffset
+        guard var i = s.timeline.lastStarted(at: t), cues.indices.contains(i) else { return }
+        if i > 0, t - cues[i].s < 1 { i -= 1 }
+        seek(toCue: i)
+        if !isPlaying { command("play") }
     }
 
     @ObservationIgnored private(set) var store = SessionStore()
@@ -213,6 +228,8 @@ final class PlayerModel {
         var at: Double
         var tries: Int
         var automaticSecondary = false
+        /// Tab the main-text request went to (nil for second-line requests).
+        var key: TabKey? = nil
     }
     @ObservationIgnored private var captionSelectSent: [String: CaptionRequest] = [:] // videoId → request
     private func recentRequest(_ vid: String) -> CaptionRequest? {
@@ -260,29 +277,34 @@ final class PlayerModel {
     @ObservationIgnored private var derivedTask: Task<Void, Never>?
 
     /// Remembered caption choice (track id like "ko" or "en:asr"); applied to later videos by language.
-    var preferredCaptionID: String? = UserDefaults.standard.string(forKey: "captionTrack") {
-        didSet { UserDefaults.standard.set(preferredCaptionID, forKey: "captionTrack") }
+    var preferredCaptionID: String? = PlayerModel.defaults.string(forKey: "captionTrack") {
+        didSet { PlayerModel.defaults.set(preferredCaptionID, forKey: "captionTrack") }
     }
-    private(set) var preferredCaptionLanguages = UserDefaults.standard.stringArray(forKey: "preferredCaptionLanguages") ?? []
+    private(set) var preferredCaptionLanguages = PlayerModel.defaults.stringArray(forKey: "preferredCaptionLanguages") ?? []
     @ObservationIgnored private var manualCaptionID: String?
-    @ObservationIgnored private var secondaryDisabledForVideo = false
 
     func setPreferredCaptionLanguages(_ languages: [String]) {
         guard languages != preferredCaptionLanguages else { return }
         preferredCaptionLanguages = languages
-        UserDefaults.standard.set(languages, forKey: "preferredCaptionLanguages")
+        PlayerModel.defaults.set(languages, forKey: "preferredCaptionLanguages")
         manualCaptionID = nil
-        secondaryDisabledForVideo = false
-        if let currentVideo { captionSelectSent[currentVideo] = nil }
+        if let currentVideo { captionSelectSent[currentVideo] = nil; secondarySent[currentVideo] = nil }
         refresh()
     }
-    /// Remembered secondary track (nil = off).
-    var preferredSecondaryID: String? = UserDefaults.standard.string(forKey: "captionTrack2") {
-        didSet { UserDefaults.standard.set(preferredSecondaryID, forKey: "captionTrack2") }
+    /// Remembered secondary track. nil: none, or automatic while preferred languages are set (an
+    /// auto-generated track in a better-ranked language); `secondaryOffID`: none, even then.
+    var preferredSecondaryID: String? = PlayerModel.defaults.string(forKey: "captionTrack2") {
+        didSet { PlayerModel.defaults.set(preferredSecondaryID, forKey: "captionTrack2") }
     }
 
-    var showNextLine: Bool = UserDefaults.standard.object(forKey: "showNextLine") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(showNextLine, forKey: "showNextLine") }
+    /// Stored for "None" while preferred languages are set, so the automatic second line stays off
+    /// on later videos too. Matches no track.
+    static let secondaryOffID = "-"
+    /// The second line follows the preferred languages (no remembered track, not turned off).
+    var automaticSecondary: Bool { preferredSecondaryID == nil && !preferredCaptionLanguages.isEmpty }
+
+    var showNextLine: Bool = PlayerModel.defaults.object(forKey: "showNextLine") as? Bool ?? true {
+        didSet { PlayerModel.defaults.set(showNextLine, forKey: "showNextLine") }
     }
 
     /// The following synced line, shown dimmed under the current one.
@@ -317,7 +339,17 @@ final class PlayerModel {
     var tabs: [TabState] { store.tabs.values.sorted { $0.key.tab < $1.key.tab } }
     var pinned: TabKey? { store.pinned }
 
-    private static var now: Double { ProcessInfo.processInfo.systemUptime }
+    // Test seams (tests replace them before creating a model; the app never does).
+    /// Preferences store.
+    static var defaults: UserDefaults = .standard
+    /// Monotonic seconds used for request pacing and clock interpolation.
+    static var clock: () -> Double = { ProcessInfo.processInfo.systemUptime }
+    /// Runs `work` on the main queue after `seconds` (loading timeout, auto-caption attempts).
+    static var after: (_ seconds: Double, _ work: DispatchWorkItem) -> Void = { seconds, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    private static var now: Double { clock() }
 
     /// Interpolated media time (for progress UI only).
     func position() -> Double { store.active?.clock?.position(at: Self.now) ?? 0 }
@@ -336,7 +368,18 @@ final class PlayerModel {
     }
 
     func handle(conn: Int, _ msg: Incoming) {
-        if store.apply(msg, conn: conn, now: Self.now) { refresh() }
+        // A video (re)entering a tab: the store starts that tab over (no text, no track list), so a main-text
+        // request this tab got on an earlier visit of the same video is spent; the new visit asks anew.
+        var entered: (key: TabKey, vid: String)?
+        if case let .track(tab, _, info) = msg {
+            let k = TabKey(conn: conn, tab: tab)
+            if store.tabs[k]?.track?.videoId != info.videoId { entered = (k, info.videoId) }
+        }
+        let changed = store.apply(msg, conn: conn, now: Self.now)
+        if let e = entered, store.tabs[e.key]?.track?.videoId == e.vid, captionSelectSent[e.vid]?.key == e.key {
+            captionSelectSent[e.vid] = nil
+        }
+        if changed { refresh() }
         if case .hello = msg { checkExtensionVersion() }
     }
 
@@ -377,10 +420,7 @@ final class PlayerModel {
         guard let k = store.activeKey, let vid = store.active?.track?.videoId else { return }
         if let id, id == captionTrackID { return } // the main track can't also be the sub
         derivedTask?.cancel(); derivedSig = nil
-        if remember {
-            preferredSecondaryID = id
-            secondaryDisabledForVideo = id == nil
-        }
+        if remember { preferredSecondaryID = id ?? (preferredCaptionLanguages.isEmpty ? nil : Self.secondaryOffID) }
         if DerivedLines.isDerived(id) || (id == nil && DerivedLines.isDerived(secondaryTrackID)) {
             // Made on this Mac: stop any YouTube sub track, then (re)build from the main text.
             if k.conn != NativePlayers.conn, secondaryTrackID != nil, !DerivedLines.isDerived(secondaryTrackID) {
@@ -401,6 +441,20 @@ final class PlayerModel {
         }
     }
 
+    /// Back to the automatic second line (preferred languages): forgets the remembered track or "None".
+    /// What's showing now is kept only if it's the automatic choice.
+    func selectAutomaticSecondary() {
+        guard preferredSecondaryID != nil else { return }
+        let current = secondaryTrackID
+        preferredSecondaryID = nil
+        if DerivedLines.isDerived(current) {
+            selectSecondary(nil, remember: false)
+        } else if let vid = currentVideo {
+            secondarySent[vid] = current.map { CaptionRequest(id: $0, at: Self.now, tries: 1, automaticSecondary: true) }
+        }
+        refresh()
+    }
+
     private func clearSecondary(_ k: TabKey, _ vid: String) {
         let empty = CueSet(videoId: vid, source: "derived", lang: nil, kind: "manual", synced: true, cues: [], slot: 2)
         store.apply(.cues(tab: k.tab, seq: nil, empty), conn: k.conn, now: Self.now)
@@ -413,9 +467,13 @@ final class PlayerModel {
             else { manualCaptionID = id }
         }
         // Main and sub can't be the same track (incl. the same auto-translation).
-        if secondaryTrackID == id || (remember && preferredSecondaryID == id) { selectSecondary(nil, remember: remember) }
+        if secondaryTrackID == id || (remember && preferredSecondaryID == id) {
+            // The track moved to the main line; that isn't "None", so an automatic second line stays on.
+            if remember { preferredSecondaryID = nil }
+            selectSecondary(nil, remember: false)
+        }
         let tries = remember ? 1 : (captionSelectSent[vid].map { $0.id == id ? $0.tries + 1 : 1 } ?? 1)
-        captionSelectSent[vid] = CaptionRequest(id: id, at: Self.now, tries: tries)
+        captionSelectSent[vid] = CaptionRequest(id: id, at: Self.now, tries: tries, key: k)
         send?(.selectCaptions(tab: k.tab, trackID: id), k.conn)
         setLoading(true)
     }
@@ -445,7 +503,7 @@ final class PlayerModel {
         guard on else { return }
         let w = DispatchWorkItem { [weak self] in self?.assign(\.captionsLoading, false) }
         loadingTimeout = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 9, execute: w)
+        Self.after(9, w)
     }
 
     func setVisible(_ visible: Bool) {
@@ -500,7 +558,6 @@ final class PlayerModel {
             derivedTask?.cancel(); derivedTask = nil; derivedSig = nil; derivedFor = []
             currentVideo = nil
             manualCaptionID = nil
-            secondaryDisabledForVideo = false
             timer?.cancel()
             onPresence?(false, false, nil)
             if Self.debugDump { dumpState() }
@@ -509,9 +566,8 @@ final class PlayerModel {
         if currentVideo != t.videoId {
             currentVideo = t.videoId
             manualCaptionID = nil
-            secondaryDisabledForVideo = false
             offsetKey = t.site + ":" + t.videoId
-            let saved = (UserDefaults.standard.dictionary(forKey: "syncOffsets") as? [String: Double])?[offsetKey!] ?? 0
+            let saved = (PlayerModel.defaults.dictionary(forKey: "syncOffsets") as? [String: Double])?[offsetKey!] ?? 0
             loadingOffset = true
             if captionOffset != saved { captionOffset = saved }
             loadingOffset = false
@@ -520,6 +576,8 @@ final class PlayerModel {
             assign(\.lyricsCandidates, []); assign(\.lyricsChosenID, nil); assign(\.lyricsSearching, false)
             derivedTask?.cancel(); derivedTask = nil; derivedSig = nil; pendingDownload = nil
             assign(\.derivedNote, nil)
+            // The previous video's caption request and its timeout don't carry over (this video asks anew).
+            setLoading(false)
         }
         assign(\.hasTrack, true)
         assign(\.title, t.title)
@@ -633,12 +691,14 @@ final class PlayerModel {
         guard t.site == "yt", !(t.isAd ?? false), s.isPlaying,
               let captionTrackID, !captionsLoading, !DerivedLines.isDerived(preferredSecondaryID) else { return }
         let request = secondarySent[t.videoId]
-        let automatic = preferredSecondaryID == nil && !preferredCaptionLanguages.isEmpty && !secondaryDisabledForVideo
+        let automatic = automaticSecondary
         let target: CaptionTrack?
         if automatic {
             let pair = CaptionTrack.preferredPair(for: preferredCaptionLanguages, in: s.captionTracks)
             // Wait for the selected main track before requesting the extra track.
             target = pair.main?.id == captionTrackID ? pair.secondary : nil
+        } else if preferredSecondaryID == Self.secondaryOffID {
+            target = nil
         } else {
             target = CaptionTrack.best(for: preferredSecondaryID, in: s.captionTracks + s.translations)
         }
@@ -806,7 +866,7 @@ final class PlayerModel {
             if let a = self.store.active, let t = a.track { self.scheduleAutoCaptions(a, t) }
         }
         autoCaptionWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (tries == 0 ? 2 : 6), execute: work)
+        Self.after(tries == 0 ? 2 : 6, work)
     }
 
     // MARK: Lyrics (LRCLIB, looked up by the app for YouTube Music, Spotify and Apple Music)
@@ -929,7 +989,7 @@ final class PlayerModel {
 
     // MARK: Debug (defaults write dev.jiun.subline debugDump -bool true)
 
-    @ObservationIgnored private static let debugDump = UserDefaults.standard.bool(forKey: "debugDump")
+    @ObservationIgnored private static let debugDump = PlayerModel.defaults.bool(forKey: "debugDump")
     @ObservationIgnored private var lastDumpAt: Double = 0
 
     private func dumpState() {
@@ -995,7 +1055,7 @@ final class PlayerModel {
         // Stop at the end of media; never re-arm for a deadline that already passed.
         if let d = clock.duration, d > 0, position >= d { return }
         let boundaries = [s.timeline.nextBoundary(after: mediaT), estimate?.nextBoundary(after: mediaT),
-                          secondaryCues.isEmpty ? nil : s.secondaryTimeline.nextBoundary(after: mediaT)].compactMap { $0 }
+                          secondaryCues.isEmpty || secondaryFollowsRows ? nil : s.secondaryTimeline.nextBoundary(after: mediaT)].compactMap { $0 }
         guard let boundary = boundaries.min(),
               let wall = clock.wallTime(forMedia: boundary + captionOffset), wall > now - 0.05 else { return }
         let delay = max(0.01, wall - now + 0.005)
