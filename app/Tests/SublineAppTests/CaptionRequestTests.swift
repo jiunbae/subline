@@ -8,7 +8,8 @@ import SublineCore
 /// YouTube, so no recents are saved and no lyrics, artwork download or derived line starts (an artwork
 /// task with no URLs may start and do nothing). The model starts with no recents, so RecentStore isn't read.
 /// Every test is synchronous on the main actor and uses one harness, so no main-queue work (timers,
-/// tasks) runs in the middle of a test and the static seams are never shared.
+/// tasks) runs in the middle of a test and the static seams are never shared. One exception waits for a
+/// derived line (SecondLineRevisitAutomatic.automaticWhileALineIsBeingMade); it says why that is safe.
 @MainActor
 final class Harness {
     let defaults = MemoryDefaults()

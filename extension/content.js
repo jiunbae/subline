@@ -8,6 +8,13 @@
   let observedPlayer = null, observedBar = null, observedCaptions = null, progressObserver = null, observedProgress = null;
   // Per video: caption tracks chosen in the app (slot 1 = main, 2 = secondary) and the last sent track list.
   let preferredTrack = '', secondaryTrack = '', secondaryCues = null, tracksSig = '';
+  // Second tracks replaced or turned off: id → until when their text may still arrive. The player finishes
+  // a fetch it started, and that text must not become the main text.
+  const formerSecond = new Map();
+  function setSecondary(id) {
+    if (secondaryTrack && secondaryTrack !== id) formerSecond.set(secondaryTrack, Date.now() + 15000);
+    secondaryTrack = id; secondaryCues = null;
+  }
   const cache = new Map(); // Normalized cues only; no request URLs or credentials.
   const send = message => { try { chrome.runtime.sendMessage({op: 'publish', message}).catch(() => {}); } catch {} };
   const askMain = (kind, extra = {}) => window.postMessage({channel: CHANNEL, direction: 'to-main', kind, ...extra}, location.origin);
@@ -158,7 +165,7 @@
     const adChanged = next.isAd !== track?.isAd;
     track = next;
     if (changed) {
-      captionText = ''; cues = emptyCues(); preferredTrack = ''; secondaryTrack = ''; secondaryCues = null; tracksSig = '';
+      captionText = ''; cues = emptyCues(); preferredTrack = ''; secondaryTrack = ''; secondaryCues = null; tracksSig = ''; formerSecond.clear();
       // Short TTL also avoids persisting changing/live captions across navigation.
       const cached = [...cache.values()].reverse().find(c => c.value.videoId === next.videoId && Date.now() - c.at < 300000);
       if (cached) cues = cached.value;
@@ -215,6 +222,7 @@
     }
     // Once the user picked a track in the app, ignore the player's other fetches (e.g. restoring its own track).
     if (m.kind === 'captions' && preferredTrack && key !== preferredTrack) return;
+    if (m.kind === 'captions' && key !== preferredTrack && formerSecond.get(key) > Date.now()) return;
     if (m.kind === 'captions' && normalized.length) emitCues({type:'cues', videoId:track.videoId,
       source:'yt-captions', lang:typeof m.lang === 'string' ? m.lang.slice(0,40) : '', trackId:key,
       kind:m.trackKind === 'asr' ? 'asr' : 'manual', synced:true, cues:normalized});
@@ -234,10 +242,10 @@
     if (message.type === 'selectCaptions' && typeof message.trackId === 'string' && track && !music) {
       const slot = message.slot === 2 ? 2 : 1, id = message.trackId;
       if (slot === 2 && id === '') {
-        secondaryTrack = ''; secondaryCues = null;
+        setSecondary('');
         send({type:'cues', videoId:track.videoId, source:'yt-captions', kind:'manual', synced:true, slot:2, cues:[]});
       } else if (/^[A-Za-z0-9_-]{1,24}(:asr)?$/.test(id)) {
-        if (slot === 2) { secondaryTrack = id; secondaryCues = null; } else preferredTrack = id;
+        if (slot === 2) setSecondary(id); else preferredTrack = id;
         askMain('selectCaptions', {trackId: id, videoId: track.videoId});
       }
     }

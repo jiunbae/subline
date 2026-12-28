@@ -54,6 +54,9 @@ struct SecondLineRevisit {
         h.advance(2); h.play(["en"], "v2"); h.cues("en", "v2")
         h.advance(2); h.play(["en", "ja:asr"]); h.cues("en")
         #expect(seconds(h) == ["2:ja:asr", "2:ja:asr"])
+        h.advance(2); h.play(["en"], "v2"); h.cues("en", "v2")
+        h.advance(2); h.play(["en", "ja:asr"]); h.cues("en") // that request is 4 s old, from an earlier visit
+        #expect(seconds(h) == ["2:ja:asr", "2:ja:asr", "2:ja:asr"])
     }
 
     /// The page repeats the track message for the video it is already on (metadata, ad end): same visit.
@@ -90,6 +93,38 @@ struct SecondLineRevisitAutomatic {
         #expect(h.picks == ["1:en", "2:ja:asr", "2:"])
     }
 
+    /// The app restarted: the page replays both lines, so the app never asked for the second one.
+    @Test(arguments: [["en"], []]) func replayedLineTheNewListDoesNotWantGoes(_ languages: [String]) {
+        let h = Harness(prefs: Self.list.merging(["captionTrack": "en"]) { $1 }); defer { h.tearDown() }
+        h.track(); h.clock(); h.cues("en"); h.cues("ja:asr", slot: 2); h.tracks(["en", "ja:asr"])
+        #expect(h.picks.isEmpty)
+        #expect(h.model.secondaryTrackID == "ja:asr")
+        h.model.setPreferredCaptionLanguages(languages)
+        #expect(h.picks == ["2:"])
+    }
+
+    /// The same while the video is paused: nothing is sent until it plays again.
+    @Test func lineReplayedWhilePausedGoesOnPlay() {
+        let h = Harness(prefs: Self.list.merging(["captionTrack": "en"]) { $1 }); defer { h.tearDown() }
+        h.track(); h.clock(paused: true); h.cues("en"); h.cues("ja:asr", slot: 2); h.tracks(["en", "ja:asr"])
+        h.model.setPreferredCaptionLanguages(["en"])
+        #expect(h.picks.isEmpty)
+        h.clock()
+        #expect(h.picks == ["2:"])
+    }
+
+    /// Romanization picked while the automatic line is on its way: it is called off, or it would replace
+    /// the romanized line when it arrives.
+    @Test func romanizationCallsOffARequestOnItsWay() {
+        let h = Harness(prefs: Self.list); defer { h.tearDown() }
+        h.play(["en", "ja:asr"]); h.cues("en")
+        #expect(h.picks == ["1:en", "2:ja:asr"])
+        h.model.selectSecondary("@romaji")
+        #expect(h.picks == ["1:en", "2:ja:asr", "2:"])
+        h.model.selectAutomaticSecondary()
+        #expect(h.picks == ["1:en", "2:ja:asr", "2:", "2:ja:asr"])
+    }
+
     @Test func automaticAfterRomanizationAsksAtOnceEveryTime() {
         let h = Harness(prefs: Self.list); defer { h.tearDown() }
         h.play(["en", "ja:asr"]); h.cues("en"); h.cues("ja:asr", slot: 2)
@@ -122,5 +157,19 @@ struct SecondLineRevisitAutomatic {
         h.play(["en", "ko"]); h.cues("en")
         h.model.selectAutomaticSecondary()
         #expect(h.picks == ["1:en", "2:ko", "2:"])
+    }
+
+    /// The romanized line is still being made when "Automatic" is picked: it must not turn up afterwards.
+    /// Without that pick it does turn up. The only tests that suspend: other tests may take over the static
+    /// seams meanwhile, so nothing here depends on the clock or the preferences after the wait.
+    @Test(arguments: [false, true]) func automaticWhileALineIsBeingMade(_ automatic: Bool) async throws {
+        let h = Harness(prefs: Self.list); defer { h.tearDown() }
+        h.play(["ja"])
+        h.receive(#"{"v":1,"type":"cues","tabId":1,"videoId":"v1","source":"yt-captions","lang":"ja","kind":"manual","synced":true,"trackId":"ja","cues":[{"s":0,"e":10,"text":"こんにちは"}]}"#)
+        h.model.selectSecondary("@romaji")
+        let making = try #require(h.model.derivedTask)
+        if automatic { h.model.selectAutomaticSecondary() }
+        await making.value
+        #expect(h.model.store.active?.secondaryCueSet?.trackID == (automatic ? nil : "@romaji"))
     }
 }

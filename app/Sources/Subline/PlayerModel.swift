@@ -274,7 +274,7 @@ final class PlayerModel {
         }
         #endif
     }
-    @ObservationIgnored private var derivedTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var derivedTask: Task<Void, Never>? // readable so tests can wait for it
 
     /// Remembered caption choice (track id like "ko" or "en:asr"); applied to later videos by language.
     var preferredCaptionID: String? = PlayerModel.defaults.string(forKey: "captionTrack") {
@@ -429,8 +429,11 @@ final class PlayerModel {
         if remember { preferredSecondaryID = id ?? (preferredCaptionLanguages.isEmpty ? nil : Self.secondaryOffID) }
         if DerivedLines.isDerived(id) || (id == nil && DerivedLines.isDerived(secondaryTrackID)) {
             // Made on this Mac: stop any YouTube sub track, then (re)build from the main text.
-            if k.conn != NativePlayers.conn, secondaryTrackID != nil, !DerivedLines.isDerived(secondaryTrackID) {
+            // One still on its way counts too: it would replace the derived line when it arrives.
+            let pending = secondarySent[vid].map { !$0.id.isEmpty } ?? false
+            if k.conn != NativePlayers.conn, pending || (secondaryTrackID != nil && !DerivedLines.isDerived(secondaryTrackID)) {
                 send?(.selectCaptions(tab: k.tab, trackID: "", slot: 2), k.conn)
+                secondarySent[vid] = nil
             }
             derivedSig = nil; derivedTask?.cancel(); assign(\.derivedNote, nil)
             clearSecondary(k, vid)
@@ -701,7 +704,7 @@ final class PlayerModel {
 
     /// Applies the remembered secondary track once per video, after the main text is in.
     private func applySecondaryPreference(_ s: TabState, _ t: TrackInfo) {
-        guard t.site == "yt", !(t.isAd ?? false), s.isPlaying,
+        guard t.site == "yt", !(t.isAd ?? false),
               let captionTrackID, !captionsLoading, !DerivedLines.isDerived(preferredSecondaryID) else { return }
         let request = secondarySent[t.videoId]
         let automatic = automaticSecondary
@@ -715,6 +718,12 @@ final class PlayerModel {
         } else {
             target = CaptionTrack.best(for: preferredSecondaryID, in: s.captionTracks + s.translations)
         }
+        // Showing without a request (the page replayed it after the app restarted, maybe while paused):
+        // automatic all the same.
+        if automatic, let target, target.id == secondaryTrackID, request?.automaticSecondary != true {
+            secondarySent[t.videoId] = CaptionRequest(id: target.id, at: -.infinity, tries: 0, automaticSecondary: true, key: s.key)
+        }
+        guard s.isPlaying else { return }
         guard let target, target.id != captionTrackID else {
             if request?.automaticSecondary == true { selectSecondary(nil, remember: false) }
             return
