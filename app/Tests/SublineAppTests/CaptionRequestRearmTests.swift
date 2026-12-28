@@ -100,15 +100,14 @@ struct RearmKept {
         #expect(h.picks == ["1:en"])
     }
 
-    /// Another tab starts the same video while tab 1's request is pending: unchanged (no request to tab 2
-    /// before 10 s). Sharing state across tabs with the same video is a separate issue, not changed here.
-    @Test func anotherTabWithTheSameVideoStillWaits() throws {
+    /// Another tab starts the same video while tab 1's request is pending: it asks for itself, once.
+    @Test func anotherTabWithTheSameVideoAsksOnce() throws {
         let h = Harness(prefs: ["captionTrack": "en"]); defer { h.tearDown() }
         h.play(["en"])
         h.advance(1); h.playInTab(["en"], "v1", tab: 2)
         try #require(h.model.store.activeKey == TabKey(conn: h.conn, tab: 2))
         h.advance(5); h.playInTab(["en"], "v1", tab: 2) // repeated: still the same visit of tab 2
-        #expect(h.picks == ["1:en"])
+        #expect(h.picks == ["1:en", "1:en"])
     }
 
     /// The user's own pick in a visit is not re-sent or overridden by later refreshes.

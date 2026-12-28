@@ -24,8 +24,14 @@ public struct TabState: Sendable, Equatable {
     public var lastSeq: Int = Int.min
     public var lastActivity: Double = 0
     public var startedAt: Double = 0 // last paused→playing transition
+    /// Goes up when the tab starts over: another video, or the page was reloaded.
+    public var visit = 0
+    /// True once this visit's page reported its playback. Until then `clock` is from before a reload.
+    public var clockKnown = false
 
     public var isPlaying: Bool { clock.map { !$0.paused } ?? false }
+    /// Playing, by this page's own word: a page that is still loading can't answer a caption request.
+    public var canAsk: Bool { isPlaying && clockKnown }
 }
 
 /// Pure state machine for all known tabs across host connections.
@@ -54,13 +60,22 @@ public struct SessionStore: Sendable {
             return tabs.removeValue(forKey: k) != nil
         case let .track(tab, seq, info):
             return mutate(TabKey(conn: conn, tab: tab), seq: seq, now: now) { s in
+                if s.track?.videoId != info.videoId || info.newPage == true {
+                    s.visit += 1
+                    s.clockKnown = false
+                    // A reloaded page sends its text again, but not this.
+                    s.liveCaption = nil
+                    // It sends its track list again once its player is ready.
+                    s.captionTracks = []; s.translations = []; s.captionTracksKnown = false
+                }
                 if s.track?.videoId != info.videoId {
                     // New video: nothing from the previous one may leak (clock, cues, captions).
-                    s.cueSet = nil; s.timeline = .empty; s.liveCaption = nil; s.captionTracks = []; s.translations = []; s.captionTracksKnown = false
+                    s.cueSet = nil; s.timeline = .empty
                     s.secondaryCueSet = nil; s.secondaryTimeline = .empty
                     s.clock = nil; s.startedAt = 0
                 }
                 s.track = info
+                s.track?.newPage = nil // about this message, not the track
                 if let d = info.duration { s.clock?.duration = d }
             }
         case let .clock(tab, seq, c):
@@ -69,6 +84,7 @@ public struct SessionStore: Sendable {
                 s.clock = PlaybackClock(t: c.t, rate: c.rate, paused: c.paused,
                                         buffering: c.buffering ?? false, anchor: now,
                                         duration: s.track?.duration)
+                s.clockKnown = true
                 if !c.paused && !wasPlaying { s.startedAt = now }
             }
         case let .cues(tab, seq, incomingSet):

@@ -228,28 +228,50 @@ final class PlayerModel {
         var at: Double
         var tries: Int
         var automaticSecondary = false
-        /// Tab the request went to.
-        var key: TabKey? = nil
     }
-    @ObservationIgnored private var captionSelectSent: [String: CaptionRequest] = [:] // videoId → request
-    private func recentRequest(_ vid: String) -> CaptionRequest? {
-        guard let r = captionSelectSent[vid] else { return nil }
+    /// What was asked for in one visit: one page load of a video in one tab. Dropped when the tab goes to
+    /// another video, reloads, closes or reconnects, so every visit has its own pacing and tries.
+    private struct VisitRequests {
+        var main: CaptionRequest?
+        /// Second line; retried once when nothing matching arrived within 10 s.
+        var second: CaptionRequest?
+        /// Times the player was asked to show its captions (no remembered language).
+        var autoTries = 0
+    }
+    @ObservationIgnored private var requests: [TabKey: VisitRequests] = [:]
+    private func recentRequest(_ key: TabKey) -> CaptionRequest? {
+        guard let r = requests[key]?.main else { return nil }
         return (Self.now - r.at < 10 || r.tries >= 2) ? r : nil
+    }
+
+    /// Bounds what the app asks YouTube for by itself, however often a video is reloaded, reopened or
+    /// reconnected: per video and line, at most 10 requests in any 10 minutes. The user's
+    /// picks don't count, and changing what is automatic (languages, second line) starts the count over.
+    private enum CaptionLine: Hashable { case main, second }
+    private struct AskedFor: Hashable { let video: String, line: CaptionLine }
+    private static let askLimit = 10, askWindow = 600.0
+    @ObservationIgnored private var asked: [AskedFor: [Double]] = [:]
+    private func mayAsk(_ vid: String, _ line: CaptionLine) -> Bool {
+        (asked[AskedFor(video: vid, line: line)] ?? []).filter { Self.now - $0 < Self.askWindow }.count < Self.askLimit
+    }
+    private func noteAsked(_ vid: String, _ line: CaptionLine) {
+        asked[AskedFor(video: vid, line: line), default: []].append(Self.now)
+        asked = asked.compactMapValues { times in
+            let recent = times.filter { Self.now - $0 < Self.askWindow }
+            return recent.isEmpty ? nil : recent
+        }
     }
     @ObservationIgnored private var loadingTimeout: DispatchWorkItem?
     @ObservationIgnored private var recentSavedAt: Double = 0
     /// Artwork candidate key whose image is currently in `artwork` (set when the load lands).
     @ObservationIgnored private var artworkShownKey: String?
     @ObservationIgnored private var thumbsLoaded = false
-    /// Secondary request per video; retried (once per visit) when nothing matching arrived within 10 s.
-    @ObservationIgnored private var secondarySent: [String: CaptionRequest] = [:]
     @ObservationIgnored private var secondaryMappedFor: [Cue] = []
     @ObservationIgnored private var timer: DispatchSourceTimer?
     @ObservationIgnored private var panelVisible = false // the panel starts hidden
     @ObservationIgnored private var artworkKey: String?
     @ObservationIgnored private var artworkFailedAt: [String: Double] = [:]
     @ObservationIgnored private var currentVideo: String?
-    @ObservationIgnored private var autoCaptionTried: [String: Int] = [:]
     @ObservationIgnored private var autoCaptionWork: DispatchWorkItem?
     @ObservationIgnored private let artworkLoader = ArtworkLoader()
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
@@ -288,11 +310,12 @@ final class PlayerModel {
         preferredCaptionLanguages = languages
         PlayerModel.defaults.set(languages, forKey: "preferredCaptionLanguages")
         manualCaptionID = nil
-        if let currentVideo {
-            captionSelectSent[currentVideo] = nil
+        asked = [:]
+        for k in requests.keys {
+            requests[k]?.main = nil
             // Ask anew, but remember that the line showing now was automatic: the new list may not want it.
-            secondarySent[currentVideo]?.at = -.infinity
-            secondarySent[currentVideo]?.tries = 0
+            requests[k]?.second?.at = -.infinity
+            requests[k]?.second?.tries = 0
         }
         refresh()
     }
@@ -368,22 +391,29 @@ final class PlayerModel {
     func disconnected(_ id: Int) {
         connectionCount = max(0, connectionCount - 1)
         store.removeConnection(id)
+        requests = requests.filter { $0.key.conn != id }
         checkExtensionVersion()
         refresh()
     }
 
     func handle(conn: Int, _ msg: Incoming) {
-        // A video (re)entering a tab: the store starts that tab over (no text, no track list), so the
-        // requests this tab got on an earlier visit of the same video are spent; the new visit asks anew.
-        var entered: (key: TabKey, vid: String)?
-        if case let .track(tab, _, info) = msg {
-            let k = TabKey(conn: conn, tab: tab)
-            if store.tabs[k]?.track?.videoId != info.videoId { entered = (k, info.videoId) }
+        // A new visit (another video in the tab, the page reloaded, the tab closed) starts with no text and
+        // asks anew. The store decides: it drops messages that arrive out of order.
+        var tab: TabKey?
+        switch msg {
+        case let .track(t, _, _), let .gone(t): tab = TabKey(conn: conn, tab: t)
+        default: break
         }
+        let old = tab.flatMap { store.tabs[$0] }
         let changed = store.apply(msg, conn: conn, now: Self.now)
-        if let e = entered, store.tabs[e.key]?.track?.videoId == e.vid {
-            if captionSelectSent[e.vid]?.key == e.key { captionSelectSent[e.vid] = nil }
-            if secondarySent[e.vid]?.key == e.key { secondarySent[e.vid] = nil }
+        if let tab, store.tabs[tab]?.visit != old?.visit {
+            // A reload keeps the second line's text, so also that the line was automatic.
+            let line = store.tabs[tab]?.track?.videoId == old?.track?.videoId ? old?.secondaryCueSet?.trackID : nil
+            let automatic = requests[tab]?.second?.automaticSecondary == true
+            requests[tab] = nil
+            if automatic, let line {
+                requests[tab] = VisitRequests(second: CaptionRequest(id: line, at: -.infinity, tries: 0, automaticSecondary: true))
+            }
         }
         if changed { refresh() }
         if case .hello = msg { checkExtensionVersion() }
@@ -430,19 +460,19 @@ final class PlayerModel {
         if DerivedLines.isDerived(id) || (id == nil && DerivedLines.isDerived(secondaryTrackID)) {
             // Made on this Mac: stop any YouTube sub track, then (re)build from the main text.
             // One still on its way counts too: it would replace the derived line when it arrives.
-            let pending = secondarySent[vid].map { !$0.id.isEmpty } ?? false
+            let pending = requests[k]?.second.map { !$0.id.isEmpty } ?? false
             if k.conn != NativePlayers.conn, pending || (secondaryTrackID != nil && !DerivedLines.isDerived(secondaryTrackID)) {
                 send?(.selectCaptions(tab: k.tab, trackID: "", slot: 2), k.conn)
-                secondarySent[vid] = nil
+                requests[k]?.second = nil
             }
             derivedSig = nil; derivedTask?.cancel(); assign(\.derivedNote, nil)
             clearSecondary(k, vid)
             refresh()
             return
         }
-        let tries = (secondarySent[vid].map { $0.id == (id ?? "") ? $0.tries + 1 : 1 } ?? 1)
-        secondarySent[vid] = CaptionRequest(id: id ?? "", at: Self.now, tries: remember ? 1 : tries,
-                                            automaticSecondary: automatic, key: k)
+        let tries = (requests[k]?.second.map { $0.id == (id ?? "") ? $0.tries + 1 : 1 } ?? 1)
+        requests[k, default: VisitRequests()].second = CaptionRequest(id: id ?? "", at: Self.now, tries: remember ? 1 : tries,
+                                                                      automaticSecondary: automatic)
         send?(.selectCaptions(tab: k.tab, trackID: id ?? "", slot: 2), k.conn)
         if id == nil {
             assign(\.secondaryCues, []); assign(\.secondaryActiveIndex, nil); assign(\.secondaryTrackID, nil)
@@ -457,15 +487,16 @@ final class PlayerModel {
         preferredSecondaryID = nil
         derivedTask?.cancel(); derivedSig = nil; assign(\.derivedNote, nil)
         if let k = store.activeKey, let vid = store.active?.track?.videoId {
+            asked[AskedFor(video: vid, line: .second)] = nil
             // From the store: an ad hides the line without removing it.
             var line = store.active?.secondaryCueSet?.trackID
             if DerivedLines.isDerived(line) { clearSecondary(k, vid); line = nil }
             // The line showing, or still on its way, counts as automatic from here on: refresh() keeps it,
             // replaces it (at once) or turns it off.
-            if let id = line ?? secondarySent[vid]?.id, !id.isEmpty {
-                secondarySent[vid] = CaptionRequest(id: id, at: -.infinity, tries: 0, automaticSecondary: true, key: k)
+            if let id = line ?? requests[k]?.second?.id, !id.isEmpty {
+                requests[k, default: VisitRequests()].second = CaptionRequest(id: id, at: -.infinity, tries: 0, automaticSecondary: true)
             } else {
-                secondarySent[vid] = nil
+                requests[k]?.second = nil
             }
         }
         refresh()
@@ -477,7 +508,7 @@ final class PlayerModel {
     }
 
     func selectCaptions(_ id: String, remember: Bool = true) {
-        guard let k = store.activeKey, let vid = store.active?.track?.videoId else { return }
+        guard let k = store.activeKey, store.active?.track != nil else { return }
         if remember {
             if preferredCaptionLanguages.isEmpty { preferredCaptionID = id }
             else { manualCaptionID = id }
@@ -488,8 +519,8 @@ final class PlayerModel {
             if remember { preferredSecondaryID = nil }
             selectSecondary(nil, remember: false)
         }
-        let tries = remember ? 1 : (captionSelectSent[vid].map { $0.id == id ? $0.tries + 1 : 1 } ?? 1)
-        captionSelectSent[vid] = CaptionRequest(id: id, at: Self.now, tries: tries, key: k)
+        let tries = remember ? 1 : (requests[k]?.main.map { $0.id == id ? $0.tries + 1 : 1 } ?? 1)
+        requests[k, default: VisitRequests()].main = CaptionRequest(id: id, at: Self.now, tries: tries)
         send?(.selectCaptions(tab: k.tab, trackID: id), k.conn)
         setLoading(true)
     }
@@ -629,7 +660,7 @@ final class PlayerModel {
         assign(\.captionTrackID, cueSet?.trackID)
         if captionsLoading, !cues.isEmpty || liveCaption != nil {
             // Done once the requested track (or any text, when none was specified) is here.
-            let wanted = captionSelectSent[t.videoId]?.id
+            let wanted = requests[s.key]?.main?.id
             if wanted == nil || wanted == captionTrackID || cueSet?.source != "yt-captions" { setLoading(false) }
         }
         if s.captionTracksKnown && s.captionTracks.isEmpty && captionsLoading { setLoading(false) }
@@ -645,12 +676,12 @@ final class PlayerModel {
         if Self.debugDump, Self.now - lastDumpAt > 0.5 { lastDumpAt = Self.now; dumpState() } // ≤2 writes/s
     }
 
-    /// Applies the remembered caption language once per video when the player offers it.
+    /// Applies the remembered caption language once per visit when the player offers it.
     private func applyCaptionPreference(_ s: TabState, _ t: TrackInfo) {
-        guard t.site == "yt", !(t.isAd ?? false), s.isPlaying, recentRequest(t.videoId) == nil,
+        guard t.site == "yt", !(t.isAd ?? false), s.canAsk, recentRequest(s.key) == nil,
               autoCaptions || captionTrackID != nil,
-              let target = preferredTrack(in: s.captionTracks), target.id != captionTrackID else { return }
-        if captionSelectSent.count > 64 { captionSelectSent.removeAll() }
+              let target = preferredTrack(in: s.captionTracks), target.id != captionTrackID, mayAsk(t.videoId, .main) else { return }
+        noteAsked(t.videoId, .main)
         selectCaptions(target.id, remember: false)
     }
 
@@ -702,11 +733,11 @@ final class PlayerModel {
         }
     }
 
-    /// Applies the remembered secondary track once per video, after the main text is in.
+    /// Applies the remembered secondary track once per visit, after the main text is in.
     private func applySecondaryPreference(_ s: TabState, _ t: TrackInfo) {
         guard t.site == "yt", !(t.isAd ?? false),
               let captionTrackID, !captionsLoading, !DerivedLines.isDerived(preferredSecondaryID) else { return }
-        let request = secondarySent[t.videoId]
+        let request = requests[s.key]?.second
         let automatic = automaticSecondary
         let target: CaptionTrack?
         if automatic {
@@ -721,17 +752,19 @@ final class PlayerModel {
         // Showing without a request (the page replayed it after the app restarted, maybe while paused):
         // automatic all the same.
         if automatic, let target, target.id == secondaryTrackID, request?.automaticSecondary != true {
-            secondarySent[t.videoId] = CaptionRequest(id: target.id, at: -.infinity, tries: 0, automaticSecondary: true, key: s.key)
+            requests[s.key, default: VisitRequests()].second = CaptionRequest(id: target.id, at: -.infinity, tries: 0, automaticSecondary: true)
         }
-        guard s.isPlaying else { return }
+        guard s.canAsk else { return }
         guard let target, target.id != captionTrackID else {
-            if request?.automaticSecondary == true { selectSecondary(nil, remember: false) }
+            // Not before the track list is here: a reloaded page's list is still to come.
+            if s.captionTracksKnown, request?.automaticSecondary == true { selectSecondary(nil, remember: false) }
             return
         }
         guard target.id != secondaryTrackID else { return }
         // Retry a request that produced nothing after 10 s, at most twice for the same track.
         if let request, request.id == target.id, Self.now - request.at < 10 || request.tries >= 2 { return }
-        if secondarySent.count > 64 { secondarySent.removeAll() }
+        guard mayAsk(t.videoId, .second) else { return }
+        noteAsked(t.videoId, .second)
         selectSecondary(target.id, remember: false, automatic: automatic)
     }
 
@@ -865,12 +898,12 @@ final class PlayerModel {
 
     // MARK: Auto captions
 
-    /// Up to two attempts per video (2 s and 8 s after playback starts), only while nothing is shown.
+    /// Up to two attempts per visit (2 s and 8 s after playback starts), only while nothing is shown.
     private func scheduleAutoCaptions(_ s: TabState, _ t: TrackInfo) {
-        let needs = autoCaptions && t.site == "yt" && !(t.isAd ?? false) && s.isPlaying
+        let needs = autoCaptions && t.site == "yt" && !(t.isAd ?? false) && s.canAsk
             && cues.isEmpty && liveCaption == nil && !(s.captionTracksKnown && s.captionTracks.isEmpty)
-            && recentRequest(t.videoId) == nil
-        let tries = autoCaptionTried[t.videoId] ?? 0
+            && recentRequest(s.key) == nil && mayAsk(t.videoId, .main)
+        let tries = requests[s.key]?.autoTries ?? 0
         guard needs, tries < 2 else { autoCaptionWork?.cancel(); autoCaptionWork = nil; return }
         guard autoCaptionWork == nil else { return }
         if tries == 0 { setLoading(true) } // shown from the start; cleared when text arrives or nothing does
@@ -879,10 +912,10 @@ final class PlayerModel {
             guard let self else { return }
             self.autoCaptionWork = nil
             guard self.autoCaptions, let a = self.store.active, a.key == key, a.track?.videoId == vid,
-                  a.isPlaying, !(a.track?.isAd ?? false), self.cues.isEmpty, self.liveCaption == nil else { return }
-            guard self.recentRequest(vid) == nil else { return }
-            self.autoCaptionTried[vid, default: 0] += 1
-            if self.autoCaptionTried.count > 64 { self.autoCaptionTried = [vid: self.autoCaptionTried[vid]!] }
+                  a.canAsk, !(a.track?.isAd ?? false), self.cues.isEmpty, self.liveCaption == nil else { return }
+            guard self.recentRequest(key) == nil, self.mayAsk(vid, .main) else { return }
+            self.requests[key, default: VisitRequests()].autoTries += 1
+            self.noteAsked(vid, .main)
             self.connectCaptions()
             // Re-arm for the second attempt if the first one yields nothing.
             if let a = self.store.active, let t = a.track { self.scheduleAutoCaptions(a, t) }

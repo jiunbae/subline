@@ -27,8 +27,8 @@ function harness(fetchImpl) {
       return fetchImpl ? fetchImpl(url) : {ok:true,json:async()=>({duration:100,syncedLyrics:'[00:01]hello'})};}});
   context.importScripts= file=>vm.runInContext(source(file),context);
   vm.runInContext(source('service-worker.js'),context);
-  const publish = message => runtime.onMessage.callbacks[0]({op:'publish',message},
-    {id:runtime.id,frameId:0,url:tab.url,tab},()=>{});
+  const publish = (message, documentId='doc-1') => runtime.onMessage.callbacks[0]({op:'publish',message},
+    {id:runtime.id,frameId:0,url:tab.url,tab,documentId},()=>{});
   return {runtime,tabs,alarms,tab,messages,sent,ports,timers,publish,fetches,fetchCount:()=>fetchCount};
 }
 // The companion app answered once: external lyric lookups are allowed from then on.
@@ -170,4 +170,37 @@ test('least privilege: https-only hosts, no cookie or auth access; internal API 
   const h=harness(); const count=h.messages.length;
   h.runtime.onMessage.callbacks[0]({op:'publish',message:track},{id:h.runtime.id,frameId:0,url:'http://www.youtube.com/watch?v=dQw4w9WgXcQ',tab:h.tab},()=>{});
   assert.equal(h.messages.length,count); // plain-http pages are ignored
+});
+test('a reload marks the first track message once and drops what the old page sent',async()=>{
+  const h=harness(); await flush();
+  const cues=slot=>({type:'cues',videoId:track.videoId,source:'yt-captions',lang:'en',kind:'manual',synced:true,...(slot?{slot}:{}),cues:[{s:1,e:2,text:'Hi'}]});
+  h.publish(track); h.publish({...track,title:'Later title'}); h.publish(cues()); h.publish(cues(2));
+  assert.ok(h.messages.every(m=>!('newPage' in m)));
+  h.publish(track,'doc-2'); h.publish({...track,title:'Later title'},'doc-2');
+  assert.deepEqual(h.messages.filter(m=>m.type==='track').map(m=>m.newPage),[undefined,undefined,true,undefined]);
+  // A reconnect replays the new page only, unmarked.
+  const before=h.messages.length;
+  h.ports[0].onDisconnect.callbacks[0](); h.timers[0].fn(); await flush();
+  const replay=h.messages.slice(before);
+  assert.deepEqual(replay.map(m=>m.type),['hello','track']);
+  assert.ok(replay.every(m=>!('newPage' in m)));
+});
+test('a late message from the page before a reload does not cost the new page its track list',async()=>{
+  const h=harness(); await flush();
+  const list={type:'captionTracks',videoId:track.videoId,tracks:[{id:'en',lang:'en',name:'English'}],translations:[]};
+  const asked=()=>h.sent.filter(m=>m.type==='requestSnapshot').length;
+  const start=asked();
+  h.publish(track); assert.equal(asked(),start); // a first page is not a reload
+  h.publish(track,'doc-2'); h.publish(list,'doc-2'); assert.equal(asked(),start+1);
+  h.publish({...track,title:'Late'},'doc-1'); assert.equal(asked(),start+2);
+  // The live page answers each request with its track and its list; that settles after one more round.
+  let answered=start+1;
+  while (answered<asked() && answered<start+10) { answered++; h.publish(track,'doc-2'); h.publish(list,'doc-2'); }
+  assert.equal(asked(),start+3);
+  const types=h.messages.map(m=>m.newPage?'mark':m.type);
+  assert.ok(types.lastIndexOf('captionTracks')>types.lastIndexOf('mark'));
+});
+test('pages cannot set the reload mark themselves, and an in-page navigation is not a reload',()=>{
+  const h=harness(); h.publish({...track,newPage:true}); h.publish({...track,videoId:'aaaaaaaaaaa'});
+  assert.ok(h.messages.filter(m=>m.type==='track').every(m=>!('newPage' in m)));
 });
