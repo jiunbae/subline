@@ -228,7 +228,7 @@ final class PlayerModel {
         var at: Double
         var tries: Int
         var automaticSecondary = false
-        /// Tab the main-text request went to (nil for second-line requests).
+        /// Tab the request went to.
         var key: TabKey? = nil
     }
     @ObservationIgnored private var captionSelectSent: [String: CaptionRequest] = [:] // videoId → request
@@ -241,7 +241,7 @@ final class PlayerModel {
     /// Artwork candidate key whose image is currently in `artwork` (set when the load lands).
     @ObservationIgnored private var artworkShownKey: String?
     @ObservationIgnored private var thumbsLoaded = false
-    /// Secondary request per video; retried (once) when nothing matching arrived within 10 s.
+    /// Secondary request per video; retried (once per visit) when nothing matching arrived within 10 s.
     @ObservationIgnored private var secondarySent: [String: CaptionRequest] = [:]
     @ObservationIgnored private var secondaryMappedFor: [Cue] = []
     @ObservationIgnored private var timer: DispatchSourceTimer?
@@ -274,7 +274,7 @@ final class PlayerModel {
         }
         #endif
     }
-    @ObservationIgnored private var derivedTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var derivedTask: Task<Void, Never>? // readable so tests can wait for it
 
     /// Remembered caption choice (track id like "ko" or "en:asr"); applied to later videos by language.
     var preferredCaptionID: String? = PlayerModel.defaults.string(forKey: "captionTrack") {
@@ -288,7 +288,12 @@ final class PlayerModel {
         preferredCaptionLanguages = languages
         PlayerModel.defaults.set(languages, forKey: "preferredCaptionLanguages")
         manualCaptionID = nil
-        if let currentVideo { captionSelectSent[currentVideo] = nil; secondarySent[currentVideo] = nil }
+        if let currentVideo {
+            captionSelectSent[currentVideo] = nil
+            // Ask anew, but remember that the line showing now was automatic: the new list may not want it.
+            secondarySent[currentVideo]?.at = -.infinity
+            secondarySent[currentVideo]?.tries = 0
+        }
         refresh()
     }
     /// Remembered secondary track. nil: none, or automatic while preferred languages are set (an
@@ -368,16 +373,17 @@ final class PlayerModel {
     }
 
     func handle(conn: Int, _ msg: Incoming) {
-        // A video (re)entering a tab: the store starts that tab over (no text, no track list), so a main-text
-        // request this tab got on an earlier visit of the same video is spent; the new visit asks anew.
+        // A video (re)entering a tab: the store starts that tab over (no text, no track list), so the
+        // requests this tab got on an earlier visit of the same video are spent; the new visit asks anew.
         var entered: (key: TabKey, vid: String)?
         if case let .track(tab, _, info) = msg {
             let k = TabKey(conn: conn, tab: tab)
             if store.tabs[k]?.track?.videoId != info.videoId { entered = (k, info.videoId) }
         }
         let changed = store.apply(msg, conn: conn, now: Self.now)
-        if let e = entered, store.tabs[e.key]?.track?.videoId == e.vid, captionSelectSent[e.vid]?.key == e.key {
-            captionSelectSent[e.vid] = nil
+        if let e = entered, store.tabs[e.key]?.track?.videoId == e.vid {
+            if captionSelectSent[e.vid]?.key == e.key { captionSelectSent[e.vid] = nil }
+            if secondarySent[e.vid]?.key == e.key { secondarySent[e.vid] = nil }
         }
         if changed { refresh() }
         if case .hello = msg { checkExtensionVersion() }
@@ -423,8 +429,11 @@ final class PlayerModel {
         if remember { preferredSecondaryID = id ?? (preferredCaptionLanguages.isEmpty ? nil : Self.secondaryOffID) }
         if DerivedLines.isDerived(id) || (id == nil && DerivedLines.isDerived(secondaryTrackID)) {
             // Made on this Mac: stop any YouTube sub track, then (re)build from the main text.
-            if k.conn != NativePlayers.conn, secondaryTrackID != nil, !DerivedLines.isDerived(secondaryTrackID) {
+            // One still on its way counts too: it would replace the derived line when it arrives.
+            let pending = secondarySent[vid].map { !$0.id.isEmpty } ?? false
+            if k.conn != NativePlayers.conn, pending || (secondaryTrackID != nil && !DerivedLines.isDerived(secondaryTrackID)) {
                 send?(.selectCaptions(tab: k.tab, trackID: "", slot: 2), k.conn)
+                secondarySent[vid] = nil
             }
             derivedSig = nil; derivedTask?.cancel(); assign(\.derivedNote, nil)
             clearSecondary(k, vid)
@@ -433,7 +442,7 @@ final class PlayerModel {
         }
         let tries = (secondarySent[vid].map { $0.id == (id ?? "") ? $0.tries + 1 : 1 } ?? 1)
         secondarySent[vid] = CaptionRequest(id: id ?? "", at: Self.now, tries: remember ? 1 : tries,
-                                            automaticSecondary: automatic)
+                                            automaticSecondary: automatic, key: k)
         send?(.selectCaptions(tab: k.tab, trackID: id ?? "", slot: 2), k.conn)
         if id == nil {
             assign(\.secondaryCues, []); assign(\.secondaryActiveIndex, nil); assign(\.secondaryTrackID, nil)
@@ -445,12 +454,19 @@ final class PlayerModel {
     /// What's showing now is kept only if it's the automatic choice.
     func selectAutomaticSecondary() {
         guard preferredSecondaryID != nil else { return }
-        let current = secondaryTrackID
         preferredSecondaryID = nil
-        if DerivedLines.isDerived(current) {
-            selectSecondary(nil, remember: false)
-        } else if let vid = currentVideo {
-            secondarySent[vid] = current.map { CaptionRequest(id: $0, at: Self.now, tries: 1, automaticSecondary: true) }
+        derivedTask?.cancel(); derivedSig = nil; assign(\.derivedNote, nil)
+        if let k = store.activeKey, let vid = store.active?.track?.videoId {
+            // From the store: an ad hides the line without removing it.
+            var line = store.active?.secondaryCueSet?.trackID
+            if DerivedLines.isDerived(line) { clearSecondary(k, vid); line = nil }
+            // The line showing, or still on its way, counts as automatic from here on: refresh() keeps it,
+            // replaces it (at once) or turns it off.
+            if let id = line ?? secondarySent[vid]?.id, !id.isEmpty {
+                secondarySent[vid] = CaptionRequest(id: id, at: -.infinity, tries: 0, automaticSecondary: true, key: k)
+            } else {
+                secondarySent[vid] = nil
+            }
         }
         refresh()
     }
@@ -688,7 +704,7 @@ final class PlayerModel {
 
     /// Applies the remembered secondary track once per video, after the main text is in.
     private func applySecondaryPreference(_ s: TabState, _ t: TrackInfo) {
-        guard t.site == "yt", !(t.isAd ?? false), s.isPlaying,
+        guard t.site == "yt", !(t.isAd ?? false),
               let captionTrackID, !captionsLoading, !DerivedLines.isDerived(preferredSecondaryID) else { return }
         let request = secondarySent[t.videoId]
         let automatic = automaticSecondary
@@ -702,6 +718,12 @@ final class PlayerModel {
         } else {
             target = CaptionTrack.best(for: preferredSecondaryID, in: s.captionTracks + s.translations)
         }
+        // Showing without a request (the page replayed it after the app restarted, maybe while paused):
+        // automatic all the same.
+        if automatic, let target, target.id == secondaryTrackID, request?.automaticSecondary != true {
+            secondarySent[t.videoId] = CaptionRequest(id: target.id, at: -.infinity, tries: 0, automaticSecondary: true, key: s.key)
+        }
+        guard s.isPlaying else { return }
         guard let target, target.id != captionTrackID else {
             if request?.automaticSecondary == true { selectSecondary(nil, remember: false) }
             return
