@@ -273,6 +273,8 @@ final class PlayerModel {
     @ObservationIgnored private var artworkFailedAt: [String: Double] = [:]
     @ObservationIgnored private var currentVideo: String?
     @ObservationIgnored private var autoCaptionWork: DispatchWorkItem?
+    /// The visit `autoCaptionWork` was scheduled for.
+    @ObservationIgnored private var autoCaptionFor: (key: TabKey, visit: Int)?
     @ObservationIgnored private let artworkLoader = ArtworkLoader()
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
     @ObservationIgnored private let lyricsService = LyricsService()
@@ -603,6 +605,7 @@ final class PlayerModel {
             // Nothing plays: a later return of the same song (new tab, reconnect) starts fresh.
             lyricsTask?.cancel(); lyricsTask = nil; lyricsFor = nil
             derivedTask?.cancel(); derivedTask = nil; derivedSig = nil; derivedFor = []
+            autoCaptionWork?.cancel(); autoCaptionWork = nil
             currentVideo = nil
             manualCaptionID = nil
             timer?.cancel()
@@ -899,12 +902,15 @@ final class PlayerModel {
     // MARK: Auto captions
 
     /// Up to two attempts per visit (2 s and 8 s after playback starts), only while nothing is shown.
+    /// Only the active tab's attempt is scheduled; a tab that becomes active again waits anew for its next one.
     private func scheduleAutoCaptions(_ s: TabState, _ t: TrackInfo) {
         let needs = autoCaptions && t.site == "yt" && !(t.isAd ?? false) && s.canAsk
             && cues.isEmpty && liveCaption == nil && !(s.captionTracksKnown && s.captionTracks.isEmpty)
             && recentRequest(s.key) == nil && mayAsk(t.videoId, .main)
         let tries = requests[s.key]?.autoTries ?? 0
         guard needs, tries < 2 else { autoCaptionWork?.cancel(); autoCaptionWork = nil; return }
+        // An attempt left from another tab would do nothing for this one, only hold its own back.
+        if let f = autoCaptionFor, f.key != s.key || f.visit != s.visit { autoCaptionWork?.cancel(); autoCaptionWork = nil }
         guard autoCaptionWork == nil else { return }
         if tries == 0 { setLoading(true) } // shown from the start; cleared when text arrives or nothing does
         let key = s.key, vid = t.videoId
@@ -921,6 +927,7 @@ final class PlayerModel {
             if let a = self.store.active, let t = a.track { self.scheduleAutoCaptions(a, t) }
         }
         autoCaptionWork = work
+        autoCaptionFor = (key, s.visit)
         Self.after(tries == 0 ? 2 : 6, work)
     }
 

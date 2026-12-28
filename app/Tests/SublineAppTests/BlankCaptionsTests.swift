@@ -34,6 +34,10 @@ private extension Harness {
     func text(_ id: String, slot: Int = 1, _ vid: String = "v1", tab: Int = 1, conn c: Int? = nil) {
         page(#"{"v":1,"type":"cues","tabId":\#(tab),"videoId":"\#(vid)","source":"yt-captions","lang":"\#(id)","kind":"manual","synced":true,"trackId":"\#(id)"\#(slot == 2 ? #","slot":2"# : ""),"cues":[{"s":0,"e":10,"text":"line \#(id)"}]}"#, conn: c)
     }
+    /// The tabs whose player was asked to show its captions, in order.
+    var connectedTabs: [Int] {
+        sent.compactMap { if case let .connectCaptions(tab) = $0 { return tab } else { return nil } }
+    }
     /// A page that never answers, watched for `seconds` with a clock message every 5 s.
     func wait(_ seconds: Int, tab: Int = 1, conn c: Int? = nil) {
         for _ in 0..<(seconds / 5) { advance(5); playing(true, tab: tab, conn: c) }
@@ -213,6 +217,49 @@ struct BlankCaptionsAutomatic {
             if h.connects == i + 1 { h.text("en") }
         }
     }
+
+    /// Tab 2 starts while tab 1's first try is still scheduled: its own tries come 2 s and 8 s after it plays.
+    @Test func switchingTabsConnectsInTime() {
+        let h = Harness(); defer { h.tearDown() }
+        h.load(nil); h.advance(1); h.load(nil, "v2", tab: 2)
+        h.advance(1)
+        #expect(h.connectedTabs == []) // tab 1's try would have been now
+        h.advance(1)
+        #expect(h.connectedTabs == [2])
+        h.advance(5)
+        #expect(h.connectedTabs == [2])
+        h.advance(1)
+        #expect(h.connectedTabs == [2, 2])
+    }
+
+    /// The browser is back on a new connection before the old one is seen to drop.
+    @Test func reconnectingConnectsInTime() {
+        let h = Harness(); defer { h.tearDown() }
+        h.load(nil); h.advance(1)
+        h.load(nil, conn: 8); h.model.disconnected(h.conn)
+        h.advance(2)
+        #expect(h.connects == 1)
+    }
+
+    /// The connection drops first: nothing stays scheduled while there is no tab, and the new one connects in time.
+    @Test func droppedConnectionLeavesNothingScheduled() {
+        let h = Harness(); defer { h.tearDown() }
+        h.load(nil); h.advance(1); h.model.disconnected(h.conn)
+        #expect(h.delayed.allSatisfy { $0.work.isCancelled })
+        h.load(nil, conn: 8); h.advance(2)
+        #expect(h.connects == 1)
+    }
+
+    /// Two playing tabs of one video, switched every second and then every ten: two tries each, no more.
+    @Test func manySwitchesKeepTwoTriesPerTab() {
+        let h = Harness(); defer { h.tearDown() }
+        h.load(nil); h.advance(1); h.load(nil, tab: 2)
+        for i in 0..<60 {
+            h.model.pin(TabKey(conn: h.conn, tab: i % 2 + 1))
+            h.advance(i < 40 ? 1 : 10)
+        }
+        #expect(h.connectedTabs.sorted() == [1, 1, 2, 2])
+    }
 }
 
 // MARK: Upper bound
@@ -273,6 +320,16 @@ struct BlankCaptionsBound {
 
     @Test func reloadingForAnHourWithDefaultSettings() {
         let r = hour([:], every: 10) { h, i in h.load(nil, newPage: i > 0); return h.conn }
+        #expect(busiest(r.connect) == Self.cap)
+    }
+
+    /// Two tabs of one video, reloaded and switched to in turn, share the video's cap.
+    @Test func switchingAndReloadingForAnHourWithDefaultSettings() {
+        let r = hour([:], every: 5) { h, i in
+            let tab = i % 2 + 1
+            h.load(nil, tab: tab, newPage: i > 1); h.model.pin(TabKey(conn: h.conn, tab: tab))
+            return h.conn
+        }
         #expect(busiest(r.connect) == Self.cap)
     }
 
