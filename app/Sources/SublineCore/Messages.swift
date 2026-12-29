@@ -23,6 +23,8 @@ public struct TrackInfo: Codable, Sendable, Equatable {
     public var duration: Double?
     public var artwork: [Artwork]
     public var isAd: Bool?
+    /// First message of a freshly loaded page (also when it shows the same video as before: a reload).
+    public var newPage: Bool?
     public init(site: String, videoId: String, title: String, artist: String, album: String?, duration: Double?,
                 artwork: [Artwork], isAd: Bool?) {
         self.site = site; self.videoId = videoId; self.title = title; self.artist = artist

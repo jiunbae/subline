@@ -127,18 +127,26 @@ chrome.runtime.onMessage.addListener((request, sender, respond) => {
   const message = sanitize(request.message);
   if (!message) return;
   const id = sender.tab.id;
+  let newPage = false;
   if (message.type === 'gone') states.delete(id);
   else {
     let state = states.get(id);
+    // Another document in the same tab: the page was reloaded (or fully navigated). The state
+    // cached from the old one is dropped, and the app is told once, so it asks the new page for its captions.
+    // Only `track` is compared: after a late one from the old page, the snapshot asked for
+    // below makes the page that is there send its text and track list again.
+    if (message.type === 'track' && state && state.doc !== sender.documentId) { newPage = true; state = {}; }
     if (message.type === 'track' && state?.track?.videoId !== message.videoId) state = {};
     if (!state) state = {};
+    if (message.type === 'track') state.doc = sender.documentId;
     if (message.type !== 'track' && state.track?.videoId !== message.videoId) return;
     if (state.track?.isAd && ['cues','liveCaption'].includes(message.type) && message.text !== '') return;
     if (message.type === 'clock' && !message.paused && state.clock?.paused !== false) state.playStartedAt = Date.now();
     state[message.type === 'cues' && message.slot === 2 ? 'cues2' : message.type] = message; states.set(id,state);
     if (message.type === 'track' && message.isAd) delete state.cues;
   }
-  nativeSend(id,message);
+  nativeSend(id,newPage ? {...message, newPage:true} : message);
+  if (newPage) void toTab(id,{type:'requestSnapshot'});
   // Host ACK is not part of v1. Successful incoming tab state permits a
   // connection attempt, but does not reset failed-host backoff.
   if (!port && !retry) connect();
